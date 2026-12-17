@@ -44,7 +44,22 @@ pub(crate) fn draw_right(frame: &mut Frame, app: &App, outcome: Option<&Outcome>
             spans.push(Span::styled("  ^X cancel", Style::new().fg(Color::Yellow)));
             Line::from(spans)
         }
+        Some(Outcome::Kafka(_)) if app.sending => {
+            let mut spans = rainbow_spans("producing...", app.frame);
+            spans.push(Span::styled("  ^X cancel", Style::new().fg(Color::Yellow)));
+            Line::from(spans)
+        }
         _ if app.sending => Line::from(rainbow_spans("sending...", app.frame)),
+        Some(Outcome::Kafka(k)) => match &k.error {
+            Some(_) => Line::styled("failed", Style::new().fg(Color::Red)),
+            None => Line::from(vec![
+                Span::styled(
+                    "DELIVERED",
+                    Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(format!("  {} ms", k.elapsed.as_millis())),
+            ]),
+        },
         Some(Outcome::Response(r)) => Line::from(vec![
             Span::styled(
                 r.status.to_string(),
@@ -154,9 +169,14 @@ pub(crate) fn draw_right(frame: &mut Frame, app: &App, outcome: Option<&Outcome>
         Some(Outcome::Error(msg)) => vec![Line::styled(msg.clone(), Style::new().fg(Color::Red))],
         Some(Outcome::Grpc(g)) => grpc_body_lines(g),
         Some(Outcome::Ws(w)) => ws_body_lines(w),
+        Some(Outcome::Kafka(k)) => kafka_body_lines(k),
         None => Vec::new(),
     };
-    let streaming = matches!(outcome, Some(Outcome::Grpc(g)) if !g.messages.is_empty());
+    let streaming = match outcome {
+        Some(Outcome::Grpc(g)) => !g.messages.is_empty(),
+        Some(Outcome::Kafka(k)) => !k.deliveries.is_empty(),
+        _ => false,
+    };
     if app.sending && !streaming {
         draw_spinner(frame, body_inner, app.frame);
         return;
@@ -255,6 +275,32 @@ pub(crate) fn ws_body_lines(w: &crate::client::WsOutcome) -> Vec<Line<'static>> 
             close.to_string(),
             Style::new().fg(Color::DarkGray),
         ));
+    }
+    lines
+}
+
+/// The delivery report: a line per record with its first encoded bytes under it, newest
+/// last, then the error of a send that failed.
+pub(crate) fn kafka_body_lines(k: &crate::client::KafkaOutcome) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for delivery in &k.deliveries {
+        lines.push(Line::styled(
+            delivery.summary(),
+            Style::new().fg(Color::Green),
+        ));
+        if !delivery.preview.is_empty() {
+            lines.push(Line::styled(
+                format!("  {}", delivery.preview),
+                Style::new().fg(Color::DarkGray),
+            ));
+        }
+    }
+    if let Some(error) = &k.error {
+        lines.extend(
+            error
+                .lines()
+                .map(|l| Line::styled(l.to_owned(), Style::new().fg(Color::Red))),
+        );
     }
     lines
 }

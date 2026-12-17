@@ -34,6 +34,7 @@ wildcards = "deny"
 # Older copies pulled in by dependencies; drop these once they move to the newer versions.
 skip = [
     { crate = "base64@0.22.1", reason = "prost-reflect and wiremock still use 0.22; reqwest uses 0.23" },
+    { crate = "heck@0.4.1", reason = "ouroboros (apache-avro) still uses 0.4; strum and toasty use 0.5" },
     { crate = "hashbrown@0.16.1", reason = "rsqlite-vfs (rusqlite, wasm only) still uses 0.16; the rest use 0.17" },
     { crate = "getrandom@0.2.17", reason = "ring still uses 0.2; jobserver and tempfile use 0.4" },
     { crate = "synstructure@0.13.2", reason = "asn1-rs-derive (x509-parser) still uses 0.13; yoke-derive uses 0.14" },

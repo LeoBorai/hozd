@@ -29,6 +29,8 @@ pub(crate) fn draw_address(
         (Kind::Ws, true) => "URL (ws://) (preview)",
         (Kind::Graphql, false) => "Endpoint",
         (Kind::Graphql, true) => "Endpoint (preview)",
+        (Kind::Kafka, false) => "Brokers",
+        (Kind::Kafka, true) => "Brokers (preview)",
     };
     let selected = Style::new()
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
@@ -36,7 +38,12 @@ pub(crate) fn draw_address(
     let (rest_style, grpc_style) = match request.kind {
         Kind::Http => (selected, Style::new()),
         Kind::Grpc => (Style::new(), selected),
-        Kind::Ws | Kind::Graphql => (Style::new(), Style::new()),
+        Kind::Ws | Kind::Graphql | Kind::Kafka => (Style::new(), Style::new()),
+    };
+    let kafka_style = if request.kind == Kind::Kafka {
+        selected
+    } else {
+        Style::new()
     };
     let graphql_style = if request.kind == Kind::Graphql {
         selected
@@ -72,6 +79,8 @@ pub(crate) fn draw_address(
             Span::styled("gRPC", grpc_style),
             Span::raw("|"),
             Span::styled("WS", ws_style),
+            Span::raw("|"),
+            Span::styled("Kafka", kafka_style),
             Span::raw(" "),
         ])
         .right_aligned(),
@@ -103,5 +112,19 @@ pub(crate) fn tls_span(address: &str, insecure: bool) -> Span<'static> {
             "insecure",
             Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
         ),
+    }
+}
+
+/// Kafka: TLS is on with an `ssl://` broker or with insecure mode.
+pub(crate) fn kafka_tls_span(brokers: &str, insecure: bool) -> Span<'static> {
+    if insecure {
+        Span::styled(
+            "insecure",
+            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        )
+    } else if brokers.contains("ssl://") {
+        Span::styled("verified", Style::new().fg(Color::Green))
+    } else {
+        Span::styled("plain", Style::new().fg(Color::DarkGray))
     }
 }

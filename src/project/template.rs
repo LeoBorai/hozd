@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::client::{
-    GraphqlRequest, GrpcRequest, Header, HttpRequest, Method, Request, SchemaSource, WsRequest,
+    GraphqlRequest, GrpcRequest, Header, HttpRequest, KafkaRequest, Method, Request, SchemaSource,
+    ValueFormat, WsRequest,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +85,25 @@ pub enum TemplateError {
 /// [headers]
 /// Authorization = "Bearer token"
 /// ```
+///
+/// A Kafka template has `kind = "kafka"`, the bootstrap `brokers` and the `topic`; `key`,
+/// `partition`, `headers` and `body` (the value) are optional. Without an `[avro]` table the
+/// value is sent as written. `[avro]` takes exactly one of `schema` (an `.avsc` file, relative
+/// to the template file) and `registry` (a Schema Registry URL, with an optional `subject`).
+///
+/// ```text
+/// name = "User created"
+/// kind = "kafka"
+/// brokers = "localhost:9092"
+/// topic = "users"
+/// key = "user-1"
+/// body = '''
+/// { "id": 1, "name": "Ana" }
+/// '''
+///
+/// [avro]
+/// schema = "schemas/user.avsc"
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Template {
     pub name: String,
@@ -96,6 +116,27 @@ pub enum TemplateKind {
     Grpc(GrpcTemplate),
     Ws(WsTemplate),
     Graphql(GraphqlTemplate),
+    Kafka(KafkaTemplate),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KafkaTemplate {
+    pub brokers: String,
+    pub topic: String,
+    pub partition: Option<i32>,
+    pub key: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub body: Option<String>,
+    pub format: ValueFormat,
+    pub insecure: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAvro {
+    schema: Option<PathBuf>,
+    registry: Option<String>,
+    subject: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +192,11 @@ struct Raw {
     body: Option<String>,
     query: Option<String>,
     variables: Option<String>,
+    brokers: Option<String>,
+    topic: Option<String>,
+    key: Option<String>,
+    partition: Option<i32>,
+    avro: Option<RawAvro>,
 }
 
 impl Template {
@@ -238,9 +284,67 @@ impl Template {
                     variables: raw.variables,
                 })
             }
+            "kafka" => {
+                let format = match raw.avro {
+                    None => ValueFormat::Text,
+                    Some(RawAvro {
+                        schema: Some(path),
+                        registry: None,
+                        subject: None,
+                    }) => ValueFormat::AvroFile(match dir {
+                        Some(dir) if path.is_relative() => dir.join(path),
+                        _ => path,
+                    }),
+                    Some(RawAvro {
+                        schema: None,
+                        registry: Some(url),
+                        subject,
+                    }) => ValueFormat::AvroRegistry { url, subject },
+                    Some(RawAvro {
+                        schema: Some(_),
+                        registry: Some(_),
+                        ..
+                    }) => {
+                        return Err(invalid(
+                            "`[avro]` takes either `schema` or `registry`, not both".into(),
+                        ));
+                    }
+                    Some(RawAvro {
+                        registry: None,
+                        subject: Some(_),
+                        ..
+                    }) => {
+                        return Err(invalid(
+                            "`subject` in `[avro]` only applies with `registry`".into(),
+                        ));
+                    }
+                    Some(_) => {
+                        return Err(invalid(
+                            "`[avro]` needs a schema source: `schema = \"path\"` or \
+                             `registry = \"url\"`"
+                                .into(),
+                        ));
+                    }
+                };
+                if let Some(partition) = raw.partition.filter(|p| *p < 0) {
+                    return Err(invalid(format!(
+                        "`partition = {partition}` is not valid; use 0 or more, or leave it out"
+                    )));
+                }
+                TemplateKind::Kafka(KafkaTemplate {
+                    brokers: raw.brokers.ok_or_else(|| missing("brokers"))?,
+                    topic: raw.topic.ok_or_else(|| missing("topic"))?,
+                    partition: raw.partition,
+                    key: raw.key,
+                    headers: raw.headers,
+                    body: raw.body,
+                    format,
+                    insecure: raw.insecure,
+                })
+            }
             other => {
                 return Err(invalid(format!(
-                    "unknown template kind `{other}`; expected `http`, `grpc`, `ws` or `graphql`"
+                    "unknown template kind `{other}`; expected `http`, `grpc`, `ws`, `graphql` or `kafka`"
                 )));
             }
         };
@@ -275,6 +379,16 @@ impl Template {
                 headers: pairs(&t.headers),
                 query: t.query.clone(),
                 variables: t.variables.clone(),
+            }),
+            TemplateKind::Kafka(t) => Request::Kafka(KafkaRequest {
+                brokers: t.brokers.clone(),
+                topic: t.topic.clone(),
+                partition: t.partition,
+                key: t.key.clone(),
+                headers: pairs(&t.headers),
+                value: t.body.clone(),
+                format: t.format.clone(),
+                insecure: t.insecure,
             }),
             TemplateKind::Ws(t) => Request::Ws(WsRequest {
                 url: t.url.clone(),
@@ -483,6 +597,68 @@ method = "user.v1.UserService/GetUser"
             .unwrap_err()
             .to_string();
         assert!(err.contains("package.Service/Method"), "{err}");
+    }
+
+    const KAFKA: &str = "name = \"U\"\nkind = \"kafka\"\nbrokers = \"k:9092\"\ntopic = \"users\"\n";
+
+    fn kafka(extra: &str) -> Result<KafkaRequest, String> {
+        let t = Template::parse_in(&format!("{KAFKA}{extra}"), Some(Path::new("/p")))
+            .map_err(|e| e.to_string())?;
+        match t.to_request() {
+            Request::Kafka(request) => Ok(request),
+            other => panic!("expected a Kafka request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kafka_template_without_avro_is_text() {
+        let req =
+            kafka("key = \"u1\"\npartition = 2\nbody = \"hi\"\n[headers]\nsource = \"hozd\"\n")
+                .unwrap();
+        assert_eq!(req.brokers, "k:9092");
+        assert_eq!(req.topic, "users");
+        assert_eq!(req.key.as_deref(), Some("u1"));
+        assert_eq!(req.partition, Some(2));
+        assert_eq!(req.value.as_deref(), Some("hi"));
+        assert_eq!(req.headers, vec![Header::new("source", "hozd")]);
+        assert_eq!(req.format, ValueFormat::Text);
+    }
+
+    #[test]
+    fn kafka_template_avro_sources() {
+        assert_eq!(
+            kafka("[avro]\nschema = \"s/u.avsc\"\n").unwrap().format,
+            ValueFormat::AvroFile("/p/s/u.avsc".into())
+        );
+        assert_eq!(
+            kafka("[avro]\nregistry = \"http://r\"\nsubject = \"x\"\n")
+                .unwrap()
+                .format,
+            ValueFormat::AvroRegistry {
+                url: "http://r".into(),
+                subject: Some("x".into())
+            }
+        );
+    }
+
+    #[test]
+    fn kafka_template_refuses_bad_combinations() {
+        for (extra, message) in [
+            ("[avro]\nschema = \"a\"\nregistry = \"b\"\n", "not both"),
+            (
+                "[avro]\nschema = \"a\"\nsubject = \"s\"\n",
+                "only applies with",
+            ),
+            ("[avro]\nsubject = \"s\"\n", "only applies with"),
+            ("[avro]\n", "schema source"),
+            ("[avro]\nschemma = \"a\"\n", "schemma"),
+            ("partition = -1\n", "not valid"),
+        ] {
+            let err = kafka(extra).unwrap_err();
+            assert!(err.contains(message), "{extra}: {err}");
+        }
+        let err = Template::parse("name = \"x\"\nkind = \"kafka\"\ntopic = \"t\"\n").unwrap_err();
+        assert!(err.to_string().contains("brokers"), "{err}");
     }
 
     #[test]

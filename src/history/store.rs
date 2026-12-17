@@ -13,7 +13,8 @@ use crate::model::Project;
 
 use crate::client::{
     Body, GraphqlRequest, GrpcOutcome, GrpcRequest, GrpcStatus, Header, HttpRequest, HttpResponse,
-    Kind, Method, Outcome, Request, SchemaSource, WsClose, WsMessage, WsOutcome, WsRequest,
+    KafkaOutcome, KafkaRequest, Kind, Method, Outcome, Request, SchemaSource, ValueFormat, WsClose,
+    WsMessage, WsOutcome, WsRequest,
 };
 
 /// Bodies larger than this are truncated before being stored.
@@ -41,6 +42,7 @@ struct HistoryRow {
     elapsed_ms: Option<i64>,
     error: Option<String>,
     grpc: Option<String>,
+    kafka: Option<String>,
 }
 
 /// A row of the `projects` table.
@@ -216,6 +218,7 @@ impl History {
             (Request::Http(req), Outcome::Error(msg)) => http_row(req, None, Some(msg)),
             (Request::Grpc(req), Outcome::Grpc(out)) => grpc_row(req, out),
             (Request::Ws(req), Outcome::Ws(out)) => ws_row(req, out),
+            (Request::Kafka(req), Outcome::Kafka(out)) => kafka_row(req, out),
             (Request::Graphql(req), Outcome::Response(res)) => graphql_row(req, Some(res), None),
             (Request::Graphql(req), Outcome::Error(msg)) => graphql_row(req, None, Some(msg)),
             _ => return Err(HistoryError::KindMismatch),
@@ -233,6 +236,7 @@ impl History {
             elapsed_ms: row.elapsed_ms,
             error: row.error.map(str::to_owned),
             grpc: row.grpc,
+            kafka: row.kafka,
         })
         .exec(&mut self.db.clone())
         .await?;
@@ -393,6 +397,26 @@ impl History {
                 });
                 (request, outcome)
             }
+            Kind::Kafka => {
+                let extra: KafkaExtra = serde_json::from_str(r.kafka.as_deref().unwrap_or("{}"))
+                    .map_err(|e| corrupt(e.to_string()))?;
+                let request = Request::Kafka(KafkaRequest {
+                    brokers: r.url,
+                    topic: r.method,
+                    partition: extra.partition,
+                    key: extra.key,
+                    headers: headers(&r.request_headers)?,
+                    value: r.request_body,
+                    format: extra.format,
+                    insecure: extra.insecure,
+                });
+                let outcome = Outcome::Kafka(KafkaOutcome {
+                    deliveries: extra.deliveries,
+                    error: r.error,
+                    elapsed,
+                });
+                (request, outcome)
+            }
             Kind::Ws => {
                 let extra: WsExtra =
                     serde_json::from_str(r.response_body.as_deref().unwrap_or("{}"))
@@ -456,6 +480,21 @@ struct WsExtra {
     truncated: bool,
 }
 
+/// Everything about a Kafka record that the shared columns cannot hold.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct KafkaExtra {
+    #[serde(default)]
+    partition: Option<i32>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    format: ValueFormat,
+    #[serde(default)]
+    insecure: bool,
+    #[serde(default)]
+    deliveries: Vec<crate::client::Delivery>,
+}
+
 /// A history row before insertion, whichever the kind.
 struct Row<'a> {
     kind: Kind,
@@ -469,6 +508,7 @@ struct Row<'a> {
     elapsed_ms: Option<i64>,
     error: Option<&'a str>,
     grpc: Option<String>,
+    kafka: Option<String>,
 }
 
 fn http_row<'a>(
@@ -492,6 +532,7 @@ fn http_row<'a>(
         elapsed_ms: response.map(|r| r.elapsed.as_millis() as i64),
         error: error.map(String::as_str),
         grpc: None,
+        kafka: None,
     }
 }
 
@@ -539,6 +580,7 @@ fn grpc_row<'a>(request: &'a GrpcRequest, outcome: &'a GrpcOutcome) -> Row<'a> {
         elapsed_ms: Some(outcome.elapsed.as_millis() as i64),
         error: outcome.error.as_deref(),
         grpc: Some(serde_json::to_string(&extra).expect("extra serializes")),
+        kafka: None,
     }
 }
 
@@ -562,6 +604,7 @@ fn graphql_row<'a>(
         elapsed_ms: response.map(|r| r.elapsed.as_millis() as i64),
         error: error.map(String::as_str),
         grpc: None,
+        kafka: None,
     }
 }
 
@@ -595,6 +638,32 @@ fn ws_row<'a>(request: &'a WsRequest, outcome: &'a WsOutcome) -> Row<'a> {
         elapsed_ms: Some(outcome.elapsed.as_millis() as i64),
         error: outcome.error.as_deref(),
         grpc: None,
+        kafka: None,
+    }
+}
+
+/// The value is stored as written, never encoded: a replay encodes it again.
+fn kafka_row<'a>(request: &'a KafkaRequest, outcome: &'a KafkaOutcome) -> Row<'a> {
+    let extra = KafkaExtra {
+        partition: request.partition,
+        key: request.key.clone(),
+        format: request.format.clone(),
+        insecure: request.insecure,
+        deliveries: outcome.deliveries.clone(),
+    };
+    Row {
+        kind: Kind::Kafka,
+        method: request.topic.clone(),
+        url: &request.brokers,
+        request_headers: serde_json::to_string(&request.headers).expect("headers serialize"),
+        request_body: request.value.as_deref().map(|b| cap(b).to_owned()),
+        status: outcome.error.is_none().then_some(0),
+        response_headers: None,
+        response_body: Some(cap(&outcome.body_text()).to_owned()),
+        elapsed_ms: Some(outcome.elapsed.as_millis() as i64),
+        error: outcome.error.as_deref(),
+        grpc: None,
+        kafka: Some(serde_json::to_string(&extra).expect("extra serializes")),
     }
 }
 

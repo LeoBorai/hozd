@@ -47,6 +47,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: System dependencies (Linux)
+        if: runner.os == 'Linux'
+        # rdkafka-sys compiles librdkafka, and openssl-src compiles OpenSSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential perl pkg-config zlib1g-dev
+
+      - name: System dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # librdkafka builds with CMake here, and openssl-src needs a native Perl
+        run: |
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            choco install cmake -y --no-progress --installargs 'ADD_CMAKE_TO_PATH=System'
+            "$env:ProgramFiles\CMake\bin" | Out-File -Append $env:GITHUB_PATH
+          }
+          if (-not (Test-Path C:\Strawberry\perl\bin\perl.exe)) {
+            choco install strawberryperl -y --no-progress
+          }
+          "OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -Append $env:GITHUB_ENV
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}

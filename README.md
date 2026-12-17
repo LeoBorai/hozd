@@ -1,6 +1,6 @@
 # hozd
 
-A terminal HTTP, gRPC, WebSocket and GraphQL client in the spirit of cURL and grpcurl, with a
+A terminal HTTP, gRPC, WebSocket and GraphQL client and Kafka producer in the spirit of cURL and grpcurl, with a
 lazygit/lazydocker-style TUI. Built on [reqwest](https://docs.rs/reqwest),
 [tonic](https://docs.rs/tonic) and [ratatui](https://ratatui.rs).
 
@@ -162,7 +162,7 @@ proto_include = ["~/work/protos"]
 | `Ctrl+P`          | Previous HTTP method (REST); open the method / operation picker (gRPC, GraphQL) |
 | `Ctrl+T`          | Switch the request box between Body and Headers (Metadata in gRPC); REST also has URL Params and Auth |
 | `Ctrl+R`          | Auth tab: switch scheme (None, Basic, JWT, Free text)              |
-| `Ctrl+G`          | Cycle the request between REST, GraphQL, gRPC and WebSocket |
+| `Ctrl+G`          | Cycle the request between REST, GraphQL, gRPC, WebSocket and Kafka |
 | `Ctrl+Y`          | REST: next body type (also a click on the type shown on the Body box's border) |
 | `Ctrl+V`          | Switch the lower left panel between Logs and Variables |
 | `Ctrl+B`          | Use `$variables` in the current section: REST URL params, headers or body; GraphQL, gRPC and WebSocket headers/metadata (also the `[x] $vars` box under the box) |
@@ -293,6 +293,77 @@ call, and a JSON array of all messages for server and bidirectional streaming.
 | picker: `Up` `Down` `Enter` `Esc` | Move, pick, close; typing filters        |
 
 `Ctrl+X` also shadows the text editors' cut shortcut.
+
+### Kafka
+
+`Ctrl+G` (or a click on `Kafka`) switches the request to Kafka, which produces one record to a
+topic and shows where it landed: partition, offset, timestamp, size and the first bytes of the
+encoded value.
+
+- **Brokers** are comma-separated bootstrap servers, `localhost:9092` by default. Write
+  `ssl://host:9093` for TLS; `Ctrl+K` uses TLS without verifying the certificate.
+- **Topic** is typed, or picked with `Ctrl+P` after `Ctrl+L` discovered the topics. hozd does
+  not create topics.
+- **Partition** is `auto` or a number: type it, or step through the discovered ones with `[`
+  and `]`. With `auto`, a key picks the partition as Kafka's Java producer does (murmur2), and
+  a record without a key goes to any partition.
+- **Value**, **Key** and **Headers** are the tabs of the request box (`Ctrl+T`). `$variables`
+  work in all three. An empty value is a null value (a tombstone).
+- `Ctrl+S` produces; press it again to produce again. `Ctrl+X` cancels a produce that is
+  waiting on the broker.
+
+`Ctrl+O` cycles the value format:
+
+| Format          | Bytes produced                                                   |
+| --------------- | ---------------------------------------------------------------- |
+| Text            | UTF-8, as typed                                                  |
+| JSON            | Validated, compact JSON                                          |
+| Avro (file)     | Bare Avro binary, with the schema of a local `.avsc` file        |
+| Avro (registry) | `0x00`, the schema id (4 bytes), Avro binary: Confluent framing  |
+
+With Avro the value is still written as JSON. `Ctrl+L` loads the schema and fills an empty value
+with a skeleton. Unions accept plain JSON (`"a@b.c"`) and the tagged form (`{"string": "a@b.c"}`);
+timestamps accept RFC 3339 strings and decimals accept strings such as `"12.34"`.
+
+In registry mode the subject is `<topic>-value`; `Ctrl+P` in the Format box picks another. For
+basic auth, put the credentials in the URL: `https://ana:$password@registry.dev`, where
+`$password` can be a variable so that history does not store it. "Register this schema" in the
+`?` menu posts the `.avsc` file to the registry.
+
+A Kafka template has `kind = "kafka"`. Without `[avro]` the value is sent as text; `[avro]`
+takes either `schema` (a path relative to the template) or `registry` (with an optional
+`subject`):
+
+```toml
+name = "User created"
+kind = "kafka"
+brokers = "localhost:9092"
+topic = "users"
+key = "user-1"
+body = '''
+{ "id": 1, "name": "Ana" }
+'''
+
+[headers]
+source = "hozd"
+
+[avro]
+schema = "schemas/user.avsc"
+```
+
+Defaults for the mode go in `config.toml`:
+
+```toml
+[kafka]
+brokers = "localhost:9092"
+registry = "http://localhost:8081"
+show_internal_topics = false
+```
+
+To give it a try, `just kafka-up` starts a broker with a `users` topic and a Schema Registry in
+Docker, and `just kafka-down` removes them.
+
+SASL is not supported yet.
 
 ### Mouse
 

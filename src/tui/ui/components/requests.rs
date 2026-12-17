@@ -236,6 +236,7 @@ pub(crate) fn stored_rows(app: &App) -> (Vec<ListItem<'static>>, Option<usize>) 
                 TemplateKind::Graphql(_) => {
                     Span::styled("GQL  ", Style::new().fg(Color::LightMagenta))
                 }
+                TemplateKind::Kafka(_) => Span::styled("Kafka ", Style::new().fg(Color::Blue)),
             },
             Span::raw(format!(" {}", t.template.name)),
         ])));
@@ -302,6 +303,14 @@ fn entry_line(s: &Summary) -> Line<'static> {
             status(s.status),
             Span::styled("WS   ", Style::new().fg(Color::Green)),
             s.uri().to_owned(),
+        ),
+        Kind::Kafka => (
+            match s.status {
+                Some(_) => Span::styled("OK", Style::new().fg(Color::Green)),
+                None => Span::styled("ERR", Style::new().fg(Color::Red)),
+            },
+            Span::styled("Kafka ", Style::new().fg(Color::Blue)),
+            s.method.clone(),
         ),
         Kind::Grpc => {
             let status = match s.status {

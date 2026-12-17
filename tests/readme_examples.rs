@@ -25,14 +25,14 @@ fn toml_blocks() -> Vec<String> {
 #[test]
 fn every_documented_toml_example_loads() {
     let blocks = toml_blocks();
-    let (mut http, mut grpc, mut ws, mut graphql, mut settings) = (0, 0, 0, 0, 0);
+    let (mut http, mut grpc, mut ws, mut graphql, mut kafka, mut settings) = (0, 0, 0, 0, 0, 0);
     for block in &blocks {
-        if block.contains("proto_include") {
+        if block.contains("proto_include") || block.starts_with("[kafka]") {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("config.toml");
             std::fs::write(&path, block).unwrap();
             let config = Config::load(&path).unwrap_or_else(|e| panic!("{e}\n{block}"));
-            assert!(!config.proto_include.is_empty());
+            assert!(!config.proto_include.is_empty() || config.kafka.brokers.is_some());
             settings += 1;
         } else {
             let template = Template::parse(block).unwrap_or_else(|e| panic!("{e}\n{block}"));
@@ -41,12 +41,13 @@ fn every_documented_toml_example_loads() {
                 TemplateKind::Grpc(_) => grpc += 1,
                 TemplateKind::Ws(_) => ws += 1,
                 TemplateKind::Graphql(_) => graphql += 1,
+                TemplateKind::Kafka(_) => kafka += 1,
             }
         }
     }
     assert_eq!(
-        (http, grpc, ws, graphql, settings),
-        (1, 1, 1, 1, 1),
+        (http, grpc, ws, graphql, kafka, settings),
+        (1, 1, 1, 1, 1, 2),
         "{} blocks",
         blocks.len()
     );

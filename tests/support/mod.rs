@@ -123,7 +123,7 @@ impl TestServer {
 
         let mut builder = Server::builder();
         if options.tls {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
             let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
             cert_pem = Some(certified.cert.pem());
             let identity =

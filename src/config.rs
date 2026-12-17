@@ -24,6 +24,19 @@ pub struct Config {
     /// A leading `~` is the user's home directory; relative paths are relative to the hozd
     /// home directory (see [`Config::proto_include_dirs`]).
     pub proto_include: Vec<String>,
+    /// Defaults of the Kafka mode, the `[kafka]` section.
+    pub kafka: KafkaConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct KafkaConfig {
+    /// Bootstrap brokers the address box starts with; `localhost:9092` when unset.
+    pub brokers: Option<String>,
+    /// Schema Registry URL the registry box starts with.
+    pub registry: Option<String>,
+    /// Whether the topic picker lists `__*` topics and `_schemas`.
+    pub show_internal_topics: bool,
 }
 
 impl Config {
@@ -105,6 +118,15 @@ mod tests {
         let path = tmp.path().join("config.toml");
         std::fs::write(&path, text).unwrap();
         Config::load(&path)
+    }
+
+    #[test]
+    fn kafka_section_is_optional_and_partial() {
+        assert_eq!(load("").unwrap().kafka, KafkaConfig::default());
+        let cfg = load("[kafka]\nbrokers = \"k:9092\"\nshow_internal_topics = true").unwrap();
+        assert_eq!(cfg.kafka.brokers.as_deref(), Some("k:9092"));
+        assert_eq!(cfg.kafka.registry, None);
+        assert!(cfg.kafka.show_internal_topics);
     }
 
     #[test]

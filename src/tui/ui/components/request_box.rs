@@ -28,7 +28,7 @@ pub(crate) fn draw_request_box(
 ) {
     let lower_focused = matches!(
         app.focus,
-        Focus::Body | Focus::Variables | Focus::Headers | Focus::Params | Focus::Auth
+        Focus::Body | Focus::Key | Focus::Variables | Focus::Headers | Focus::Params | Focus::Auth
     );
     let labels = request_tab_labels(
         app.headers_count(request, previewing),
@@ -99,6 +99,16 @@ pub(crate) fn draw_request_box(
                 .collect();
             frame.render_widget(Paragraph::new(lines), body_inner);
         }
+        (RequestTab::Key, true) => {
+            frame.render_widget(Paragraph::new(request.kafka.key.clone()), body_inner);
+        }
+        (RequestTab::Key, false) => render_editor(
+            frame,
+            &app.kafka.key,
+            body_inner,
+            app.focus == Focus::Key,
+            Syntax::Plain,
+        ),
         (RequestTab::Variables, true) => {
             let lines: Vec<Line> = request.variables.lines().map(highlight_line).collect();
             frame.render_widget(Paragraph::new(lines), body_inner);
@@ -152,6 +162,10 @@ pub(crate) fn draw_request_box(
             app.focus == Focus::Body,
             if graphql {
                 Syntax::Graphql
+            } else if request.kind == Kind::Kafka
+                && request.kafka.format == crate::client::ValueFormat::Text
+            {
+                Syntax::Plain
             } else {
                 Syntax::Json
             },
@@ -476,6 +490,8 @@ pub(crate) fn draw_http_preview(
         std::env::consts::ARCH
     );
     match request.kind {
+        // not HTTP: the layout gives it no preview box
+        Kind::Kafka => return,
         Kind::Http => {
             if !body.is_empty() {
                 defaults.push(("Content-Type", request.body_kind.content_type().to_owned()));

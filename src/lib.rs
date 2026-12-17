@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::client::{ReqwestClient, TonicGrpc};
+use crate::client::{RdKafka, ReqwestClient, TonicGrpc};
 use crate::config::Config;
 use crate::history::History;
 use crate::paths::Home;
@@ -46,7 +46,8 @@ pub async fn startup(home: &Home) -> anyhow::Result<(App, UnboundedReceiver<Msg>
     let projects = load_projects(&home.projects_dir());
     let (tx, rx) = unbounded_channel();
     let grpc = Arc::new(TonicGrpc::new(config.proto_include_dirs(home.root())));
-    let app = App::new(Arc::new(ReqwestClient::new()), grpc, history, projects, tx);
+    let app = App::new(Arc::new(ReqwestClient::new()), grpc, history, projects, tx)
+        .with_kafka(Arc::new(RdKafka::new()), config.kafka);
 
     Ok((app, rx))
 }

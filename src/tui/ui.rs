@@ -8,8 +8,9 @@ mod components;
 mod layout;
 
 pub use components::{
-    AuthLayout, HELP_GRAPHQL, HELP_GRPC, HELP_REST, HELP_WS, REPO_URL, VERSION, auth_layout,
-    contribute_area, status_text_width, suggestions_anchor, suggestions_area, token_index,
+    AuthLayout, HELP_GRAPHQL, HELP_GRPC, HELP_KAFKA, HELP_REST, HELP_WS, REPO_URL, VERSION,
+    auth_layout, contribute_area, status_text_width, suggestions_anchor, suggestions_area,
+    token_index,
 };
 pub use layout::*;
 pub(crate) use layout::{center_areas, main_area};
