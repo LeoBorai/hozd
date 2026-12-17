@@ -6,7 +6,8 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::client::SchemaSource;
+use crate::client::kafka::redact_url;
+use crate::client::{SchemaSource, ValueFormat};
 
 use crate::tui::app::{App, Focus, SchemaMode};
 
@@ -162,4 +163,120 @@ pub(crate) fn draw_operation(
         Line::styled(request.grpc.method.clone(), Style::new().fg(Color::Yellow))
     };
     frame.render_widget(Paragraph::new(line), inner);
+}
+
+/// Kafka: the topic, typed or picked.
+pub(crate) fn draw_topic(
+    frame: &mut Frame,
+    app: &App,
+    request: &crate::tui::app::RequestView,
+    previewing: bool,
+    area: Rect,
+) {
+    let title = if previewing {
+        "Topic (preview)"
+    } else {
+        "Topic"
+    };
+    let focused = app.focus == Focus::Method;
+    let block = block(&numbered(app, Focus::Method, title), focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let hint = |text: &'static str| Line::styled(text, Style::new().fg(Color::DarkGray));
+    if previewing {
+        frame.render_widget(Paragraph::new(request.kafka.topic.clone()), inner);
+    } else if app.topic_text().is_empty() && !focused {
+        frame.render_widget(
+            Paragraph::new(hint("type a name (Ctrl+L, Ctrl+P: pick)")),
+            inner,
+        );
+    } else {
+        render_editor(frame, &app.kafka.topic, inner, focused, Syntax::Plain);
+    }
+}
+
+/// Kafka: `auto` or a partition number, with the partition count once discovered.
+pub(crate) fn draw_partition(
+    frame: &mut Frame,
+    app: &App,
+    request: &crate::tui::app::RequestView,
+    previewing: bool,
+    area: Rect,
+) {
+    let block = block(
+        &numbered(app, Focus::Partition, "Partition"),
+        app.focus == Focus::Partition,
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let mut spans = vec![Span::styled(
+        request
+            .kafka
+            .partition
+            .map_or_else(|| "auto".to_owned(), |p| p.to_string()),
+        Style::new().fg(Color::Yellow),
+    )];
+    if let Some(count) = app.partition_count().filter(|_| !previewing) {
+        spans.push(Span::styled(
+            format!(" of {count}"),
+            Style::new().fg(Color::DarkGray),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+/// Kafka: the value format, and the schema file or registry it encodes with.
+pub(crate) fn draw_format(
+    frame: &mut Frame,
+    app: &App,
+    request: &crate::tui::app::RequestView,
+    previewing: bool,
+    area: Rect,
+) {
+    let format = &request.kafka.format;
+    let focused = app.focus == Focus::Schema;
+    let title = format!("Format: {}", format.label());
+    let mut block = block(&numbered(app, Focus::Schema, &title), focused);
+    if let ValueFormat::AvroRegistry { subject, .. } = format {
+        let subject = subject.as_deref().unwrap_or("<topic>-value");
+        block = block.title_bottom(
+            Line::styled(
+                format!(" subject: {subject} "),
+                Style::new().fg(Color::DarkGray),
+            )
+            .right_aligned(),
+        );
+    }
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let (editor, shown, hint) = match format {
+        ValueFormat::Text => (None, String::new(), "sent as typed (Ctrl+O: next format)"),
+        ValueFormat::Json => (
+            None,
+            String::new(),
+            "validated, sent compact (Ctrl+O: next format)",
+        ),
+        ValueFormat::AvroFile(path) => (
+            Some(&app.kafka.avro_path),
+            path.to_string_lossy().into_owned(),
+            "path to an .avsc file (Enter: load)",
+        ),
+        ValueFormat::AvroRegistry { url, .. } => (
+            Some(&app.kafka.registry),
+            redact_url(url),
+            "http://localhost:8081 (Enter: load)",
+        ),
+    };
+    // a password in the registry URL is only shown while it is being edited
+    let masked = matches!(format, ValueFormat::AvroRegistry { url, .. } if redact_url(url) != *url);
+    match editor {
+        Some(editor) if !previewing && (focused || (!shown.is_empty() && !masked)) => {
+            render_editor(frame, editor, inner, focused, Syntax::Plain);
+        }
+        _ if !shown.is_empty() => frame.render_widget(Paragraph::new(shown), inner),
+        _ => frame.render_widget(
+            Paragraph::new(Line::styled(hint, Style::new().fg(Color::DarkGray))),
+            inner,
+        ),
+    }
 }

@@ -46,3 +46,11 @@ db-new-migration name:
     printf -- '-- Applied migrations are append-only: never edit this file once released.\n-- Separate statements with `toasty::breakpoint` comment lines, as 0001_init.sql does.\n\n' > "toasty/migrations/$file"
     printf '\n[[migrations]]\nid = %d\nname = "%s"\nsnapshot_name = "%04d_snapshot.toml"\n' "$id" "$file" "$id" >> toasty/history.toml
     echo "created toasty/migrations/$file"
+
+# Starts a local Kafka (localhost:9092) and Schema Registry (localhost:8081); needs Docker
+kafka-up:
+    docker compose -f docker-compose.kafka.yml up -d --wait kafka schema-registry
+
+# Stops them and discards their data
+kafka-down:
+    docker compose -f docker-compose.kafka.yml down -v

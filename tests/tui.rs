@@ -1500,6 +1500,10 @@ async fn ctrl_g_switches_kind_keeping_address_body_and_headers() {
     assert_eq!(h.app.editor_ws_request().url, "http://x/t");
 
     h.app.handle_key(ctrl('g'));
+    assert_eq!(h.app.kind, Kind::Kafka);
+    assert_eq!(h.app.url_text(), url);
+
+    h.app.handle_key(ctrl('g'));
     assert_eq!(h.app.kind, Kind::Http);
     assert_eq!(h.app.url_text(), url);
 }
@@ -1508,8 +1512,8 @@ async fn ctrl_g_switches_kind_keeping_address_body_and_headers() {
 async fn clicking_the_kind_labels_switches_kind() {
     let mut h = harness().await;
     let url = ui::areas(SCREEN).url;
-    // The labels sit right-aligned in the top border of the URL box: ` REST|GQL|gRPC|WS `.
-    let start = url.right() - 1 - " REST|GQL|gRPC|WS ".len() as u16;
+    // The labels sit right-aligned in the top border of the URL box: ` REST|GQL|gRPC|WS|Kafka `.
+    let start = url.right() - 1 - " REST|GQL|gRPC|WS|Kafka ".len() as u16;
 
     click(&mut h.app, start + 12, url.y); // inside `gRPC`
     assert_eq!(h.app.kind, Kind::Grpc);
@@ -1521,6 +1525,9 @@ async fn clicking_the_kind_labels_switches_kind() {
     );
     click(&mut h.app, start + 15, url.y); // inside `WS`
     assert_eq!(h.app.kind, Kind::Ws);
+    click(&mut h.app, start + 20, url.y); // inside `Kafka`
+    assert_eq!(h.app.kind, Kind::Kafka);
+    // Kafka's layout has the same address box
     click(&mut h.app, start + 7, url.y); // inside `GQL`
     assert_eq!(h.app.kind, Kind::Graphql);
     click(&mut h.app, start + 2, url.y); // inside `REST`
@@ -3977,4 +3984,263 @@ async fn history_groups_by_day_first_and_a_day_collapses() {
     h.app.handle_key(key(KeyCode::Enter));
     let drawn = text(&render(&h.app, 120, 30));
     assert!(drawn.contains(&day) && !drawn.contains("a.dev"), "{drawn}");
+}
+
+// ---- Kafka ---------------------------------------------------------------
+
+async fn kafka_harness(fake: hozd::client::FakeKafka) -> (Harness, Arc<hozd::client::FakeKafka>) {
+    let mut h = harness().await;
+    let fake = Arc::new(fake);
+    h.app = h.app.with_kafka(fake.clone(), Default::default());
+    for _ in 0..4 {
+        h.app.handle_key(ctrl('g'));
+    }
+    assert_eq!(h.app.kind, hozd::client::Kind::Kafka);
+    (h, fake)
+}
+
+fn kafka_request() -> hozd::client::KafkaRequest {
+    hozd::client::KafkaRequest {
+        brokers: "localhost:9092".into(),
+        topic: "users".into(),
+        key: Some("user-1".into()),
+        headers: vec![Header::new("source", "hozd")],
+        value: Some("hello".into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn ctrl_g_reaches_kafka_with_default_brokers_and_wraps_to_rest() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    assert_eq!(h.app.url_text(), "localhost:9092");
+    let out = text(&render(&h.app, 160, 40));
+    for expected in [
+        "Brokers",
+        "Topic",
+        "Partition",
+        "auto",
+        "Format: Text",
+        "Value",
+        "Key",
+    ] {
+        assert!(out.contains(expected), "{expected} missing from\n{out}");
+    }
+    h.app.handle_key(ctrl('g'));
+    assert_eq!(h.app.kind, hozd::client::Kind::Http);
+}
+
+#[tokio::test]
+async fn brokers_are_prefilled_from_the_config() {
+    let mut h = harness().await;
+    let config = hozd::config::KafkaConfig {
+        brokers: Some("kafka.test:9092".into()),
+        ..Default::default()
+    };
+    h.app = h
+        .app
+        .with_kafka(Arc::new(hozd::client::FakeKafka::new()), config);
+    h.app.set_kind(hozd::client::Kind::Kafka);
+    assert_eq!(h.app.url_text(), "kafka.test:9092");
+}
+
+#[tokio::test]
+async fn ctrl_s_produces_and_shows_the_delivery_and_again_adds_a_row() {
+    let (mut h, fake) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    h.app.load_request(&Request::Kafka(kafka_request()));
+    h.app.handle_key(ctrl('s'));
+    pump(&mut h, |app| !app.sending).await;
+    let out = text(&render(&h.app, 160, 40));
+    assert!(out.contains("DELIVERED"), "{out}");
+    assert!(out.contains("users[0] @ 0"), "{out}");
+
+    h.app.handle_key(ctrl('s'));
+    pump(&mut h, |app| !app.sending).await;
+    let Some(Outcome::Kafka(outcome)) = &h.app.live else {
+        panic!("expected a Kafka outcome");
+    };
+    let offsets: Vec<i64> = outcome.deliveries.iter().map(|d| d.offset).collect();
+    assert_eq!(offsets, [0, 1]);
+    let (sent, record) = fake.produced()[0].clone();
+    assert_eq!(sent, kafka_request());
+    assert_eq!(record.key.as_deref(), Some(b"user-1".as_slice()));
+    assert_eq!(record.value.as_deref(), Some(b"hello".as_slice()));
+}
+
+#[tokio::test]
+async fn a_kafka_send_is_recorded_as_written_and_replays() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    let mut request = kafka_request();
+    request.format = hozd::client::ValueFormat::Json;
+    request.value = Some("{ \"a\": 1 }".into());
+    request.partition = Some(2);
+    h.app.load_request(&Request::Kafka(request.clone()));
+    h.app.handle_key(ctrl('s'));
+    pump(&mut h, |app| !app.history.is_empty()).await;
+    let entry = h.store.get(h.app.history[0].id).await.unwrap().unwrap();
+    assert_eq!(entry.request, Request::Kafka(request.clone()));
+    let Outcome::Kafka(outcome) = entry.outcome else {
+        panic!("expected a Kafka outcome");
+    };
+    assert_eq!(outcome.deliveries.len(), 1);
+    assert_eq!(outcome.deliveries[0].partition, 2);
+
+    h.app.new_request();
+    h.app.load_request(&entry.request);
+    assert_eq!(h.app.editor_kafka_request(), request);
+}
+
+#[tokio::test]
+async fn a_kafka_failure_is_shown() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new().failing("broker on fire")).await;
+    h.app.load_request(&Request::Kafka(kafka_request()));
+    h.app.handle_key(ctrl('s'));
+    pump(&mut h, |app| !app.sending).await;
+    let out = text(&render(&h.app, 160, 40));
+    assert!(
+        out.contains("failed") && out.contains("broker on fire"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn an_invalid_json_value_is_not_produced() {
+    let (mut h, fake) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    let mut request = kafka_request();
+    request.format = hozd::client::ValueFormat::Json;
+    request.value = Some("{".into());
+    h.app.load_request(&Request::Kafka(request));
+    h.app.handle_key(ctrl('s'));
+    pump(&mut h, |app| !app.sending).await;
+    let Some(Outcome::Kafka(outcome)) = &h.app.live else {
+        panic!("expected a Kafka outcome");
+    };
+    assert!(outcome.error.as_deref().unwrap().contains("not valid JSON"));
+    assert!(fake.produced().is_empty());
+}
+
+#[tokio::test]
+async fn sending_without_a_topic_asks_for_one() {
+    let (mut h, fake) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    h.app.handle_key(ctrl('s'));
+    assert!(h.app.status.as_deref().unwrap().contains("enter a topic"));
+    assert_eq!(h.app.focus, Focus::Method);
+    assert!(fake.produced().is_empty());
+}
+
+#[tokio::test]
+async fn ctrl_x_cancels_a_produce() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new().hanging()).await;
+    h.app.load_request(&Request::Kafka(kafka_request()));
+    h.app.handle_key(ctrl('s'));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.app.handle_key(ctrl('x'));
+    pump(&mut h, |app| !app.sending).await;
+    let Some(Outcome::Kafka(outcome)) = &h.app.live else {
+        panic!("expected a Kafka outcome");
+    };
+    assert!(outcome.error.as_deref().unwrap().contains("cancelled"));
+}
+
+#[tokio::test]
+async fn ctrl_l_discovers_and_ctrl_p_picks_a_topic() {
+    let fake = hozd::client::FakeKafka::new()
+        .with_topic("__consumer_offsets", 50)
+        .with_topic("orders", 1)
+        .with_topic("users", 3);
+    let (mut h, _) = kafka_harness(fake).await;
+    h.app.handle_key(ctrl('p'));
+    assert!(h.app.status.as_deref().unwrap().contains("Ctrl+L"));
+
+    h.app.handle_key(ctrl('l'));
+    pump(&mut h, |app| !app.schema_loading).await;
+    h.app.handle_key(ctrl('p'));
+    let names: Vec<String> = h.app.picker_matches().into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["orders", "users"]);
+    assert!(text(&render(&h.app, 160, 40)).contains("[3 partitions]"));
+    type_text(&mut h.app, "use");
+    h.app.handle_key(key(KeyCode::Enter));
+    assert_eq!(h.app.topic_text(), "users");
+    assert_eq!(h.app.partition_count(), Some(3));
+}
+
+#[tokio::test]
+async fn the_partition_box_steps_through_discovered_partitions() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new().with_topic("users", 2)).await;
+    h.app.load_request(&Request::Kafka(kafka_request()));
+    h.app.handle_key(ctrl('l'));
+    pump(&mut h, |app| !app.schema_loading).await;
+    h.app.focus = Focus::Partition;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        h.app.handle_key(key(KeyCode::Char(']')));
+        seen.push(h.app.kafka.partition);
+    }
+    assert_eq!(seen, [Some(0), Some(1), None]);
+    h.app.handle_key(key(KeyCode::Char('1')));
+    assert_eq!(h.app.kafka.partition, Some(1));
+    h.app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(h.app.kafka.partition, None);
+}
+
+#[tokio::test]
+async fn ctrl_o_cycles_the_value_format() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    for label in ["JSON", "Avro (file)", "Avro (registry)", "Text"] {
+        h.app.handle_key(ctrl('o'));
+        assert_eq!(h.app.editor_kafka_request().format.label(), label);
+    }
+}
+
+#[tokio::test]
+async fn loading_an_avsc_fills_an_empty_value_with_a_skeleton() {
+    let (mut h, fake) = kafka_harness(hozd::client::FakeKafka::new().with_topic("users", 1)).await;
+    let schema = h._tmp.path().join("user.avsc");
+    std::fs::write(
+        &schema,
+        r#"{"type":"record","name":"User","fields":[{"name":"id","type":"int"}]}"#,
+    )
+    .unwrap();
+    let mut request = kafka_request();
+    request.value = None;
+    request.format = hozd::client::ValueFormat::AvroFile(schema);
+    h.app.load_request(&Request::Kafka(request));
+    h.app.handle_key(ctrl('l'));
+    pump(&mut h, |app| {
+        !app.schema_loading && !app.body_text().is_empty()
+    })
+    .await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&h.app.body_text()).unwrap(),
+        serde_json::json!({"id": 0})
+    );
+    h.app.handle_key(ctrl('s'));
+    pump(&mut h, |app| !app.sending).await;
+    assert_eq!(fake.produced()[0].1.value.as_deref(), Some([0].as_slice()));
+}
+
+#[tokio::test]
+async fn variables_are_replaced_in_key_value_and_headers() {
+    let (mut h, fake) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    h.app.vars.set("who", "ana".to_owned());
+    let mut request = kafka_request();
+    request.key = Some("$who".into());
+    request.value = Some("hi $who".into());
+    request.headers = vec![Header::new("by", "$who")];
+    h.app.load_request(&Request::Kafka(request));
+    h.app.handle_key(ctrl('s'));
+    pump(&mut h, |app| !app.sending).await;
+    let (_, record) = fake.produced()[0].clone();
+    assert_eq!(record.key.as_deref(), Some(b"ana".as_slice()));
+    assert_eq!(record.value.as_deref(), Some(b"hi ana".as_slice()));
+    assert_eq!(record.headers, [Header::new("by", "ana")]);
+}
+
+#[tokio::test]
+async fn typing_digits_and_question_marks_into_the_topic_edits_it() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    h.app.focus = Focus::Method;
+    type_text(&mut h.app, "events2");
+    assert_eq!(h.app.topic_text(), "events2");
+    assert_eq!(h.app.focus, Focus::Method);
 }

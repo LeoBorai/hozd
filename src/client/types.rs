@@ -9,6 +9,7 @@ use super::ClientError;
 use super::body::Body;
 use super::graphql::GraphqlRequest;
 use super::grpc::{GrpcOutcome, GrpcRequest};
+use super::kafka::{KafkaOutcome, KafkaRequest};
 use super::ws::{WsOutcome, WsRequest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -138,6 +139,7 @@ pub enum Request {
     Http(HttpRequest),
     Grpc(GrpcRequest),
     Ws(WsRequest),
+    Kafka(KafkaRequest),
     /// Answered with [`Outcome::Response`], like an HTTP request.
     Graphql(GraphqlRequest),
 }
@@ -148,6 +150,7 @@ impl Request {
             Request::Http(_) => Kind::Http,
             Request::Grpc(_) => Kind::Grpc,
             Request::Ws(_) => Kind::Ws,
+            Request::Kafka(_) => Kind::Kafka,
             Request::Graphql(_) => Kind::Graphql,
         }
     }
@@ -162,6 +165,12 @@ impl From<HttpRequest> for Request {
 impl From<WsRequest> for Request {
     fn from(r: WsRequest) -> Self {
         Request::Ws(r)
+    }
+}
+
+impl From<KafkaRequest> for Request {
+    fn from(r: KafkaRequest) -> Self {
+        Request::Kafka(r)
     }
 }
 
@@ -188,6 +197,8 @@ pub enum Outcome {
     Grpc(GrpcOutcome),
     /// A WebSocket session, including one that never connected.
     Ws(WsOutcome),
+    /// Produced Kafka records, or why none were.
+    Kafka(KafkaOutcome),
 }
 
 impl From<Result<HttpResponse, ClientError>> for Outcome {
@@ -207,6 +218,7 @@ pub enum Kind {
     Grpc,
     Ws,
     Graphql,
+    Kafka,
 }
 
 impl Kind {
@@ -216,6 +228,7 @@ impl Kind {
             Kind::Grpc => "grpc",
             Kind::Ws => "ws",
             Kind::Graphql => "graphql",
+            Kind::Kafka => "kafka",
         }
     }
 }
@@ -229,6 +242,7 @@ impl FromStr for Kind {
             "grpc" => Ok(Kind::Grpc),
             "ws" => Ok(Kind::Ws),
             "graphql" => Ok(Kind::Graphql),
+            "kafka" => Ok(Kind::Kafka),
             other => Err(format!("unknown request kind `{other}`")),
         }
     }

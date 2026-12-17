@@ -17,3 +17,8 @@ snapshot_name = "0002_snapshot.toml"
 id = 3
 name = "0003_projects.sql"
 snapshot_name = "0003_snapshot.toml"
+
+[[migrations]]
+id = 4
+name = "0004_kafka.sql"
+snapshot_name = "0004_snapshot.toml"

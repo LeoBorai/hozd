@@ -32,8 +32,10 @@ pub struct Areas {
     pub url: Rect,
     /// gRPC mode only.
     pub schema: Rect,
-    /// The method picker box; gRPC mode only.
+    /// The method picker box in gRPC mode, the topic box in Kafka mode.
     pub rpc: Rect,
+    /// Kafka mode only.
+    pub partition: Rect,
     pub body: Rect,
     /// The raw HTTP view under the body; REST only.
     pub preview: Rect,
@@ -107,6 +109,7 @@ pub(crate) struct Center {
     pub(crate) url: Rect,
     pub(crate) schema: Rect,
     pub(crate) rpc: Rect,
+    pub(crate) partition: Rect,
     pub(crate) body: Rect,
     /// The raw HTTP view of the request.
     pub(crate) preview: Rect,
@@ -133,6 +136,7 @@ pub(crate) fn center_areas(center: Rect, kind: Kind) -> Center {
                 url,
                 schema: Rect::ZERO,
                 rpc: Rect::ZERO,
+                partition: Rect::ZERO,
                 body,
                 preview,
             }
@@ -151,8 +155,30 @@ pub(crate) fn center_areas(center: Rect, kind: Kind) -> Center {
                 url,
                 schema: Rect::ZERO,
                 rpc,
+                partition: Rect::ZERO,
                 body,
                 preview,
+            }
+        }
+        Kind::Kafka => {
+            let [top, topic_row, schema, body] = Layout::vertical([
+                Constraint::Length(3),
+                Constraint::Length(3),
+                Constraint::Length(3),
+                Constraint::Min(3),
+            ])
+            .areas(center);
+            let [method, url] = top_row(top);
+            let [rpc, partition] =
+                Layout::horizontal([Constraint::Min(10), Constraint::Length(17)]).areas(topic_row);
+            Center {
+                method,
+                url,
+                schema,
+                rpc,
+                partition,
+                body,
+                preview: Rect::ZERO,
             }
         }
         Kind::Grpc => {
@@ -170,6 +196,7 @@ pub(crate) fn center_areas(center: Rect, kind: Kind) -> Center {
                 url,
                 schema,
                 rpc,
+                partition: Rect::ZERO,
                 body,
                 preview,
             }
@@ -261,6 +288,7 @@ pub fn areas_with(area: Rect, kind: Kind, center_tab: Option<CenterTab>) -> Area
             url: Rect::ZERO,
             schema: Rect::ZERO,
             rpc: Rect::ZERO,
+            partition: Rect::ZERO,
             body: Rect::ZERO,
             preview: Rect::ZERO,
         };
@@ -274,6 +302,7 @@ pub fn areas_with(area: Rect, kind: Kind, center_tab: Option<CenterTab>) -> Area
         url: center.url,
         schema: center.schema,
         rpc: center.rpc,
+        partition: center.partition,
         body: center.body,
         preview: center.preview,
         response,
@@ -285,7 +314,7 @@ pub fn areas_with(area: Rect, kind: Kind, center_tab: Option<CenterTab>) -> Area
 }
 
 /// The kind selector in the top border of the URL box, right-aligned.
-pub(crate) const KIND_LABEL: &str = " REST|GQL|gRPC|WS ";
+pub(crate) const KIND_LABEL: &str = " REST|GQL|gRPC|WS|Kafka ";
 
 /// Which kind label sits under `at`: the selector is drawn in the top border of the URL
 /// box (`url` is its outer rect), right-aligned and one column short of the corner.
@@ -300,7 +329,8 @@ pub fn kind_at(url: Rect, at: Position) -> Option<Kind> {
         o if o < 6 => Some(Kind::Http),
         o if o < 10 => Some(Kind::Graphql),
         o if o < 15 => Some(Kind::Grpc),
-        o if o < width => Some(Kind::Ws),
+        o if o < 18 => Some(Kind::Ws),
+        o if o < width => Some(Kind::Kafka),
         _ => None,
     }
 }
@@ -363,6 +393,11 @@ pub(crate) fn request_tab_labels(
         Kind::Graphql => vec![
             (RequestTab::Body, format!(" [{panel}] Query ")),
             (RequestTab::Variables, " Variables ".to_owned()),
+            (RequestTab::Headers, second),
+        ],
+        Kind::Kafka => vec![
+            (RequestTab::Body, format!(" [{panel}] Value ")),
+            (RequestTab::Key, " Key ".to_owned()),
             (RequestTab::Headers, second),
         ],
         Kind::Http => vec![
@@ -473,7 +508,9 @@ pub fn vars_tab(kind: crate::client::Kind, tab: crate::tui::app::RequestTab) -> 
     use crate::tui::app::RequestTab as T;
     match tab {
         T::Headers => true,
-        T::Params | T::Body => kind == crate::client::Kind::Http,
+        T::Params => kind == crate::client::Kind::Http,
+        T::Body => matches!(kind, crate::client::Kind::Http | crate::client::Kind::Kafka),
+        T::Key => true,
         _ => false,
     }
 }

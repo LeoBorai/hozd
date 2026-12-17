@@ -22,6 +22,12 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+      - name: System dependencies (Linux)
+        if: runner.os == 'Linux'
+        # rdkafka-sys compiles librdkafka, and openssl-src compiles OpenSSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential perl pkg-config zlib1g-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -43,6 +49,27 @@ jobs:
       - name: Package builds from its own tarball (what `cargo publish` verifies)
         if: matrix.os == 'ubuntu-latest'
         run: cargo package --locked
+
+  kafka:
+    # macOS runners have no Docker, so the end-to-end test only runs here
+    name: Kafka end to end
+    runs-on: ubuntu-latest
+    env:
+      HOZD_KAFKA_BROKERS: localhost:9092
+      HOZD_SR_URL: http://localhost:8081
+    steps:
+      - uses: actions/checkout@v7
+      - name: System dependencies (Linux)
+        # rdkafka-sys compiles librdkafka, and openssl-src compiles OpenSSL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential perl pkg-config zlib1g-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Start Kafka and Schema Registry
+        run: docker compose -f docker-compose.kafka.yml up -d --wait kafka schema-registry
+      - name: Test
+        run: cargo test --locked --test kafka_e2e
 
   deny:
     name: Dependencies (cargo-deny)

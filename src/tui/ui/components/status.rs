@@ -24,6 +24,9 @@ pub const HELP_GRAPHQL: &str =
 pub const HELP_WS: &str =
     "Ctrl+G kind | Ctrl+S connect or send | Ctrl+X close | Ctrl+T headers | ? keys";
 
+pub const HELP_KAFKA: &str =
+    "Ctrl+G kind | Ctrl+L topics | Ctrl+P topic | Ctrl+O format | Ctrl+S produce | ? keys";
+
 pub(crate) fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let text = match &app.status {
         Some(message) => Line::styled(message.clone(), Style::new().fg(Color::Red)),
@@ -37,6 +40,7 @@ pub(crate) fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
                 Kind::Grpc => HELP_GRPC,
                 Kind::Ws => HELP_WS,
                 Kind::Graphql => HELP_GRAPHQL,
+                Kind::Kafka => HELP_KAFKA,
             },
             Style::new().fg(Color::DarkGray),
         ),

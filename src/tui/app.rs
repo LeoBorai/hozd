@@ -36,6 +36,10 @@ use super::modal::Modal;
 use super::syntax_highlight::json::pretty;
 use super::ui;
 
+mod kafka;
+
+pub use kafka::{KafkaEditor, KafkaMsg, KafkaView};
+
 /// Two clicks on the response body closer together than this open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
@@ -148,6 +152,10 @@ pub enum Focus {
     MetaDescription,
     Url,
     Body,
+    /// Kafka editor: the record key.
+    Key,
+    /// Kafka editor: the partition box.
+    Partition,
     /// GraphQL editor: the variables JSON.
     Variables,
     Headers,
@@ -180,6 +188,8 @@ pub enum LeftTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RequestTab {
     Body,
+    /// Kafka only.
+    Key,
     /// GraphQL only.
     Variables,
     Headers,
@@ -236,14 +246,21 @@ pub enum PickerTag {
     Call(CallKind),
     Query,
     Mutation,
+    /// A Kafka topic with its partition count.
+    Topic(usize),
+    /// A Schema Registry subject.
+    Subject,
 }
 
 impl PickerTag {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            PickerTag::Call(kind) => kind.label(),
-            PickerTag::Query => "query",
-            PickerTag::Mutation => "mutation",
+            PickerTag::Call(kind) => kind.label().to_owned(),
+            PickerTag::Query => "query".to_owned(),
+            PickerTag::Mutation => "mutation".to_owned(),
+            PickerTag::Topic(1) => "1 partition".to_owned(),
+            PickerTag::Topic(n) => format!("{n} partitions"),
+            PickerTag::Subject => "subject".to_owned(),
         }
     }
 }
@@ -278,6 +295,8 @@ pub enum Msg {
     GrpcEvent(CallEvent),
     /// A WebSocket session made progress; the last event of a session is `Done`.
     WsEvent(WsEvent),
+    /// Kafka background work made progress or finished.
+    Kafka(KafkaMsg),
     /// The result of a schema load started for `SchemaKey`.
     SchemaLoaded(SchemaKey, Result<Schema, String>),
     /// The result of introspecting the GraphQL endpoint at the URL.
@@ -314,6 +333,7 @@ pub struct RequestView {
     /// The GraphQL variables; empty for other kinds.
     pub variables: String,
     pub grpc: GrpcView,
+    pub kafka: KafkaView,
 }
 
 /// The gRPC-only part of a [`RequestView`].
@@ -336,6 +356,7 @@ impl From<&HttpRequest> for RequestView {
             body_kind: r.body.as_ref().map_or_else(BodyKind::default, Body::kind),
             variables: String::new(),
             grpc: GrpcView::default(),
+            kafka: KafkaView::default(),
         }
     }
 }
@@ -357,6 +378,21 @@ impl From<&Request> for RequestView {
                     schema: r.schema.clone(),
                     insecure: r.insecure,
                 },
+                kafka: KafkaView::default(),
+            },
+            Request::Kafka(r) => Self {
+                kind: Kind::Kafka,
+                method: Method::default(),
+                url: r.brokers.clone(),
+                headers: r.headers.clone(),
+                body: r.value.clone().unwrap_or_default(),
+                body_kind: BodyKind::default(),
+                variables: String::new(),
+                grpc: GrpcView {
+                    insecure: r.insecure,
+                    ..GrpcView::default()
+                },
+                kafka: KafkaView::of(r),
             },
             Request::Graphql(r) => Self {
                 kind: Kind::Graphql,
@@ -367,6 +403,7 @@ impl From<&Request> for RequestView {
                 body_kind: BodyKind::default(),
                 variables: r.variables.clone().unwrap_or_default(),
                 grpc: GrpcView::default(),
+                kafka: KafkaView::default(),
             },
             Request::Ws(r) => Self {
                 kind: Kind::Ws,
@@ -377,6 +414,7 @@ impl From<&Request> for RequestView {
                 body_kind: BodyKind::default(),
                 variables: String::new(),
                 grpc: GrpcView::default(),
+                kafka: KafkaView::default(),
             },
         }
     }
@@ -547,6 +585,9 @@ pub struct App {
     /// The list item the last click landed on; clicking it again loads it.
     last_click: Option<(Tab, usize)>,
 
+    /// The Kafka editor's own boxes and what it discovered.
+    pub kafka: KafkaEditor,
+
     client: SharedHttp,
     grpc: SharedGrpc,
     ws: SharedWs,
@@ -672,6 +713,7 @@ impl App {
             image_cache: RefCell::new(None),
             should_quit: false,
             last_click: None,
+            kafka: KafkaEditor::default(),
             client,
             grpc,
             ws: Arc::new(TungsteniteWs::new()),
@@ -1044,6 +1086,7 @@ impl App {
             Kind::Grpc => (&Request::Grpc(self.editor_grpc_request())).into(),
             Kind::Ws => (&Request::Ws(self.editor_ws_request())).into(),
             Kind::Graphql => (&Request::Graphql(self.editor_graphql_request())).into(),
+            Kind::Kafka => (&Request::Kafka(self.editor_kafka_request())).into(),
         }
     }
 
@@ -1051,6 +1094,7 @@ impl App {
     pub fn editor_focus(&self) -> Focus {
         match self.request_tab {
             RequestTab::Body => Focus::Body,
+            RequestTab::Key => Focus::Key,
             RequestTab::Variables => Focus::Variables,
             RequestTab::Headers => Focus::Headers,
             RequestTab::Params => Focus::Params,
@@ -1076,6 +1120,7 @@ impl App {
         match self.kind {
             Kind::Grpc => panels.extend([Focus::Schema, Focus::Method]),
             Kind::Graphql => panels.push(Focus::Method),
+            Kind::Kafka => panels.extend([Focus::Method, Focus::Partition, Focus::Schema]),
             _ => {}
         }
         panels.extend([self.editor_focus(), Focus::Response, self.left_focus()]);
@@ -1131,7 +1176,12 @@ impl App {
                 );
                 self.set_center_tab(tab);
             }
-            Focus::Body | Focus::Variables | Focus::Headers | Focus::Params | Focus::Auth => {
+            Focus::Body
+            | Focus::Key
+            | Focus::Variables
+            | Focus::Headers
+            | Focus::Params
+            | Focus::Auth => {
                 let tabs: &[RequestTab] = match self.kind {
                     Kind::Graphql => {
                         &[RequestTab::Body, RequestTab::Variables, RequestTab::Headers]
@@ -1142,6 +1192,7 @@ impl App {
                         RequestTab::Params,
                         RequestTab::Auth,
                     ],
+                    Kind::Kafka => &[RequestTab::Body, RequestTab::Key, RequestTab::Headers],
                     _ => &[RequestTab::Body, RequestTab::Headers],
                 };
                 let tab = step(tabs, self.request_tab, delta);
@@ -1155,7 +1206,12 @@ impl App {
         self.request_tab = tab;
         if matches!(
             self.focus,
-            Focus::Body | Focus::Variables | Focus::Headers | Focus::Params | Focus::Auth
+            Focus::Body
+                | Focus::Key
+                | Focus::Variables
+                | Focus::Headers
+                | Focus::Params
+                | Focus::Auth
         ) {
             self.focus = self.editor_focus();
         }
@@ -1759,6 +1815,8 @@ impl App {
             self.focus,
             Focus::Url
                 | Focus::Body
+                | Focus::Key
+                | Focus::Partition
                 | Focus::Variables
                 | Focus::Headers
                 | Focus::Params
@@ -1865,6 +1923,7 @@ impl App {
             }
             Msg::GrpcEvent(event) => self.apply_event(event),
             Msg::WsEvent(event) => self.apply_ws_event(event),
+            Msg::Kafka(msg) => self.apply_kafka(msg),
             Msg::SchemaLoaded(key, result) => {
                 self.schema_loading = false;
                 match result {
@@ -1981,6 +2040,13 @@ impl App {
                     format!("<- closed after {} ms", w.elapsed.as_millis()),
                 ),
             },
+            Outcome::Kafka(k) => match &k.error {
+                Some(error) => self.log.push(Level::Error, format!("failed: {error}")),
+                None => self.log.push(
+                    Level::Info,
+                    format!("<- delivered in {} ms", k.elapsed.as_millis()),
+                ),
+            },
             Outcome::Error(message) => self.log.push(Level::Error, format!("failed: {message}")),
         }
     }
@@ -2041,19 +2107,25 @@ impl App {
         }
 
         // `?` types a character in text fields, so F1 opens the menu from anywhere.
-        let typing = matches!(
-            self.focus,
-            Focus::Url
-                | Focus::Body
-                | Focus::Variables
-                | Focus::Headers
-                | Focus::Params
-                | Focus::Auth
-                | Focus::Schema
-                | Focus::Captures
-                | Focus::MetaTitle
-                | Focus::MetaDescription
-        );
+        if self.focus == Focus::Partition && self.partition_key(key) {
+            return;
+        }
+
+        let typing = (self.kind == Kind::Kafka && self.focus == Focus::Method)
+            || matches!(
+                self.focus,
+                Focus::Url
+                    | Focus::Body
+                    | Focus::Key
+                    | Focus::Variables
+                    | Focus::Headers
+                    | Focus::Params
+                    | Focus::Auth
+                    | Focus::Schema
+                    | Focus::Captures
+                    | Focus::MetaTitle
+                    | Focus::MetaDescription
+            );
         if key.code == KeyCode::F(1) || (key.code == KeyCode::Char('?') && !typing && !ctrl) {
             return self.help = Some(0);
         }
@@ -2093,14 +2165,18 @@ impl App {
             (KeyCode::Char('c'), true) => Some(Action::Quit),
             (KeyCode::Char('s'), true) => Some(Action::Send),
             (KeyCode::Char('n'), true) => Some(Action::NewRequest),
-            (KeyCode::Char('p'), true) if matches!(self.kind, Kind::Grpc | Kind::Graphql) => {
+            (KeyCode::Char('p'), true)
+                if matches!(self.kind, Kind::Grpc | Kind::Graphql | Kind::Kafka) =>
+            {
                 Some(Action::PickMethod)
             }
             (KeyCode::Char('p'), true) if self.kind == Kind::Http => Some(Action::PrevMethod),
             (KeyCode::Char('t'), true) => Some(Action::ToggleRequestTab),
             (KeyCode::Char('y'), true) if self.kind == Kind::Http => Some(Action::NextBodyType),
             (KeyCode::Char('g'), true) => Some(Action::ToggleKind),
-            (KeyCode::Char('l'), true) if matches!(self.kind, Kind::Grpc | Kind::Graphql) => {
+            (KeyCode::Char('l'), true)
+                if matches!(self.kind, Kind::Grpc | Kind::Graphql | Kind::Kafka) =>
+            {
                 Some(Action::LoadSchema)
             }
             (KeyCode::Char('x'), true) => Some(Action::Cancel),
@@ -2110,7 +2186,10 @@ impl App {
             (KeyCode::Char('o'), true) if self.kind == Kind::Grpc => {
                 Some(Action::ToggleSchemaSource)
             }
-            (KeyCode::Char('k'), true) if self.kind == Kind::Grpc => Some(Action::ToggleTls),
+            (KeyCode::Char('o'), true) if self.kind == Kind::Kafka => Some(Action::NextFormat),
+            (KeyCode::Char('k'), true) if matches!(self.kind, Kind::Grpc | Kind::Kafka) => {
+                Some(Action::ToggleTls)
+            }
             (KeyCode::Tab, _) => Some(Action::NextPanel),
             (KeyCode::BackTab, _) => Some(Action::PrevPanel),
             (KeyCode::Esc, _) => Some(Action::BackToList),
@@ -2144,6 +2223,11 @@ impl App {
                 }
             },
             Focus::Body => self.body_key(key),
+            Focus::Key => {
+                crate::tui::headers::edit(&mut self.kafka.key, key);
+            }
+            // its keys are handled before the shortcuts that take digits
+            Focus::Partition => {}
             Focus::Variables => {
                 crate::tui::headers::edit(&mut self.variables, key);
             }
@@ -2155,7 +2239,7 @@ impl App {
             }
             Focus::Auth => self.auth.key(key),
             Focus::Schema => self.schema_input(key),
-            Focus::Method => self.method_key(key.code),
+            Focus::Method => self.method_key(key),
             Focus::Response => self.response_key(key.code),
             Focus::Captures => self.captures_key(key),
             Focus::Logs => {
@@ -2357,6 +2441,8 @@ impl App {
             Action::ToggleVars => self.toggle_vars(),
             Action::ToggleSchemaSource => self.toggle_schema_mode(),
             Action::ToggleTls => self.insecure = !self.insecure,
+            Action::NextFormat => self.next_format(),
+            Action::RegisterSchema => self.register_schema(),
             Action::NextPanel => self.cycle_panel(1),
             Action::PrevPanel => self.cycle_panel(-1),
             Action::BackToList => self.set_focus(Focus::List),
@@ -2502,6 +2588,9 @@ impl App {
     }
 
     fn schema_input(&mut self, key: KeyEvent) {
+        if self.kind == Kind::Kafka {
+            return self.format_input(key);
+        }
         match (key.code, self.schema_mode) {
             (KeyCode::Enter, _) => self.load_schema(),
             (_, SchemaMode::File) => {
@@ -2511,17 +2600,24 @@ impl App {
         }
     }
 
-    fn method_key(&mut self, code: KeyCode) {
-        if code == KeyCode::Enter {
-            self.open_picker();
+    fn method_key(&mut self, key: KeyEvent) {
+        match (self.kind, key.code) {
+            (Kind::Kafka, KeyCode::Enter) => self.send(),
+            (Kind::Kafka, _) => {
+                crate::tui::headers::edit(&mut self.kafka.topic, key);
+            }
+            (_, KeyCode::Enter) => self.open_picker(),
+            _ => {}
         }
     }
 
     /// Loads the schema for the current address and source in the background; the result
     /// replaces the loaded schema, and a failure leaves it as it was.
     pub fn load_schema(&mut self) {
-        if self.kind == Kind::Graphql {
-            return self.introspect();
+        match self.kind {
+            Kind::Graphql => return self.introspect(),
+            Kind::Kafka => return self.discover_kafka(),
+            _ => {}
         }
         if self.kind != Kind::Grpc || self.schema_loading {
             return;
@@ -2610,6 +2706,7 @@ impl App {
                 return;
             }
             Kind::Grpc | Kind::Graphql => {}
+            Kind::Kafka => return self.open_kafka_picker(),
             _ => return,
         }
         self.status = None;
@@ -2677,6 +2774,9 @@ impl App {
         let Some(picker) = &self.picker else {
             return Vec::new();
         };
+        if self.kind == Kind::Kafka {
+            return self.kafka_picker_matches(&picker.filter);
+        }
         let items: Vec<PickerItem> = if self.kind == Kind::Graphql {
             let operations = self.current_graphql().map(GraphqlSchema::operations);
             operations
@@ -2762,9 +2862,14 @@ impl App {
     }
 
     pub fn pick(&mut self, index: usize) {
-        let Some(full_name) = self.picker_matches().get(index).map(|m| m.full_name()) else {
+        let Some(item) = self.picker_matches().into_iter().nth(index) else {
             return;
         };
+        if self.kind == Kind::Kafka {
+            self.picker = None;
+            return self.pick_kafka(item.name);
+        }
+        let full_name = item.full_name();
         if let Some(picker) = &mut self.picker {
             picker.selected = index;
         }
@@ -2802,6 +2907,7 @@ impl App {
             Some(Outcome::Error(message)) => message.clone(),
             Some(Outcome::Grpc(g)) => g.body_text(),
             Some(Outcome::Ws(w)) => w.body_text(),
+            Some(Outcome::Kafka(k)) => k.body_text(),
             None => {
                 self.notice = Some("no response to open".into());
                 return;
@@ -2862,7 +2968,8 @@ impl App {
             Kind::Http => Kind::Graphql,
             Kind::Graphql => Kind::Grpc,
             Kind::Grpc => Kind::Ws,
-            Kind::Ws => Kind::Http,
+            Kind::Ws => Kind::Kafka,
+            Kind::Kafka => Kind::Http,
         };
         self.set_kind(kind);
     }
@@ -2873,7 +2980,17 @@ impl App {
         }
         self.kind = kind;
         // The editors that only exist in one mode cannot keep the focus.
-        let has_method = matches!(kind, Kind::Grpc | Kind::Graphql);
+        let has_method = matches!(kind, Kind::Grpc | Kind::Graphql | Kind::Kafka);
+        if kind == Kind::Kafka {
+            self.prefill_brokers();
+        } else {
+            if self.focus == Focus::Partition {
+                self.focus = Focus::Url;
+            }
+            if self.request_tab == RequestTab::Key {
+                self.set_request_tab(RequestTab::Body);
+            }
+        }
         if !has_method && matches!(self.focus, Focus::Schema | Focus::Method) {
             self.focus = Focus::Url;
         }
@@ -2902,7 +3019,8 @@ impl App {
     fn toggle_request_tab(&mut self) {
         self.set_request_tab(match (self.request_tab, self.kind) {
             (RequestTab::Body, Kind::Graphql) => RequestTab::Variables,
-            (RequestTab::Body, _) => RequestTab::Headers,
+            (RequestTab::Body, Kind::Kafka) => RequestTab::Key,
+            (RequestTab::Body | RequestTab::Key, _) => RequestTab::Headers,
             (RequestTab::Variables, _) => RequestTab::Headers,
             (RequestTab::Headers, Kind::Http) => RequestTab::Params,
             (RequestTab::Headers, _) => RequestTab::Body,
@@ -2956,6 +3074,7 @@ impl App {
             Some(Outcome::Error(message)) => message.clone(),
             Some(Outcome::Grpc(g)) => pretty(&g.body_text()),
             Some(Outcome::Ws(w)) => w.body_text(),
+            Some(Outcome::Kafka(k)) => k.body_text(),
             None => String::new(),
         };
         if text.is_empty() {
@@ -3194,9 +3313,14 @@ impl App {
             self.focus_editor(Focus::Url);
             match self.kind {
                 Kind::Http => self.method = self.method.next(),
-                Kind::Grpc => self.insecure = !self.insecure,
+                Kind::Grpc | Kind::Kafka => self.insecure = !self.insecure,
                 Kind::Ws | Kind::Graphql => {}
             }
+        } else if areas.partition.contains(at) {
+            self.focus_editor(Focus::Partition);
+            self.step_partition(1);
+        } else if areas.schema.contains(at) && self.kind == Kind::Kafka {
+            self.focus_editor(Focus::Schema);
         } else if areas.schema.contains(at) {
             self.focus_editor(Focus::Schema);
             let inner = ui::inner(areas.schema);
@@ -3207,7 +3331,9 @@ impl App {
             }
         } else if areas.rpc.contains(at) {
             self.focus_editor(Focus::Method);
-            self.open_picker();
+            if self.kind != Kind::Kafka {
+                self.open_picker();
+            }
         } else if let Some(kind) = ui::kind_at(areas.url, at) {
             self.set_kind(kind);
         } else if areas.url.contains(at) {
@@ -3267,6 +3393,14 @@ impl App {
             }
             match self.request_tab {
                 RequestTab::Body if self.kind == Kind::Http => self.click_http_body(at, inner),
+                RequestTab::Key => {
+                    let (row_scroll, col_scroll) =
+                        ui::editor_scroll(cursor_of(&self.kafka.key), inner);
+                    self.kafka.key.move_cursor(CursorMove::Jump(
+                        (at.y - inner.y) + row_scroll as u16,
+                        (at.x - inner.x) + col_scroll as u16,
+                    ));
+                }
                 RequestTab::Body => {
                     let (row_scroll, col_scroll) = ui::editor_scroll(cursor_of(&self.body), inner);
                     self.body.move_cursor(CursorMove::Jump(
@@ -3477,6 +3611,7 @@ impl App {
         self.insecure = false;
         self.selected_method = None;
         self.picker = None;
+        self.reset_kafka();
         self.request_tab = RequestTab::Body;
         self.live = None;
         self.status = None;
@@ -3514,6 +3649,10 @@ impl App {
                 &mut self.file,
                 &mut self.variables,
                 &mut self.schema_path,
+                &mut self.kafka.topic,
+                &mut self.kafka.key,
+                &mut self.kafka.avro_path,
+                &mut self.kafka.registry,
             ] {
                 ta.cancel_selection();
             }
@@ -3597,6 +3736,7 @@ impl App {
             Request::Grpc(request) => return self.load_grpc_request(request),
             Request::Ws(request) => return self.load_ws_request(request),
             Request::Graphql(request) => return self.load_graphql_request(request),
+            Request::Kafka(request) => return self.load_kafka_request(request),
         };
         self.set_kind(Kind::Http);
         self.method = request.method;
@@ -3719,6 +3859,7 @@ impl App {
             Kind::Grpc => self.send_grpc(),
             Kind::Ws => self.send_ws(),
             Kind::Graphql => self.send_graphql(),
+            Kind::Kafka => self.send_kafka(),
         }
     }
 

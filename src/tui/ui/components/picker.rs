@@ -21,10 +21,11 @@ pub(crate) fn draw_picker(frame: &mut Frame, app: &App, screen: Rect) {
     frame.render_widget(Clear, area);
     let title = Line::from(vec![
         Span::styled(
-            if app.kind == Kind::Graphql {
-                " Pick an operation "
-            } else {
-                " Pick a method "
+            match app.kind {
+                Kind::Graphql => " Pick an operation ",
+                Kind::Kafka if app.kafka_picks_subject() => " Pick a subject ",
+                Kind::Kafka => " Pick a topic ",
+                _ => " Pick a method ",
             },
             Style::new().add_modifier(Modifier::BOLD),
         ),
@@ -52,10 +53,10 @@ pub(crate) fn draw_picker(frame: &mut Frame, app: &App, screen: Rect) {
     if matches.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                if app.kind == Kind::Graphql {
-                    "no operation matches"
-                } else {
-                    "no method matches"
+                match app.kind {
+                    Kind::Graphql => "no operation matches",
+                    Kind::Kafka => "nothing matches",
+                    _ => "no method matches",
                 },
                 Style::new().fg(Color::DarkGray),
             )),
@@ -112,5 +113,6 @@ pub(crate) fn tag_color(tag: PickerTag) -> Color {
         PickerTag::Query => Color::Green,
         PickerTag::Mutation => Color::Yellow,
         PickerTag::Call(_) => Color::Magenta,
+        PickerTag::Topic(_) | PickerTag::Subject => Color::DarkGray,
     }
 }

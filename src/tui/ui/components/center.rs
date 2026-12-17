@@ -25,8 +25,9 @@ pub(crate) fn draw_center(
     let grpc = request.kind == Kind::Grpc;
     let ws = request.kind == Kind::Ws;
     let graphql = request.kind == Kind::Graphql;
+    let kafka = request.kind == Kind::Kafka;
     let method_block = block(
-        match (grpc, ws) {
+        match (grpc || kafka, ws) {
             (true, _) => "TLS",
             (_, true) => "Socket",
             _ => "Method",
@@ -35,7 +36,9 @@ pub(crate) fn draw_center(
     );
     let method_inner = method_block.inner(center.method);
     frame.render_widget(method_block, center.method);
-    let method_text = if grpc {
+    let method_text = if kafka {
+        kafka_tls_span(&request.url, request.grpc.insecure)
+    } else if grpc {
         tls_span(&request.url, request.grpc.insecure)
     } else if ws {
         if app.ws_open() && !previewing {
@@ -59,6 +62,10 @@ pub(crate) fn draw_center(
         draw_rpc(frame, app, request, previewing, center.rpc);
     } else if graphql {
         draw_operation(frame, app, request, previewing, center.rpc);
+    } else if kafka {
+        draw_topic(frame, app, request, previewing, center.rpc);
+        draw_partition(frame, app, request, previewing, center.partition);
+        draw_format(frame, app, request, previewing, center.schema);
     }
     draw_request_box(frame, app, request, previewing, center.body);
     if center.preview.height > 0 {

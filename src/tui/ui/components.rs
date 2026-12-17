@@ -40,7 +40,7 @@ pub(crate) use suggestions::*;
 
 pub use auth::{AuthLayout, auth_layout, token_index};
 pub use status::{
-    HELP_GRAPHQL, HELP_GRPC, HELP_REST, HELP_WS, REPO_URL, VERSION, contribute_area,
+    HELP_GRAPHQL, HELP_GRPC, HELP_KAFKA, HELP_REST, HELP_WS, REPO_URL, VERSION, contribute_area,
     status_text_width,
 };
 pub use suggestions::{suggestions_anchor, suggestions_area};

@@ -19,6 +19,10 @@ pub use grpc::{
     load_schema_file, reflect, status_name,
 };
 pub use http::ReqwestClient;
+pub use kafka::{
+    ClusterInfo, Delivery, FakeKafka, KafkaClient, KafkaError, KafkaOutcome, KafkaRequest, RdKafka,
+    SharedKafka, ValueFormat,
+};
 pub use trace::{Trace, trace_certificate, trace_resolve};
 pub use types::{
     Header, HttpRequest, HttpResponse, Kind, Method, Outcome, Request, is_image_content_type,
@@ -29,6 +33,7 @@ pub use ws::{
 };
 
 pub mod grpc;
+pub mod kafka;
 
 mod auth;
 mod body;
