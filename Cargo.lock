@@ -1349,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "hozd"
-version = "0.2.0-projects.7"
+version = "0.2.0-projects.8"
 dependencies = [
  "anyhow",
  "apache-avro",
