@@ -53,7 +53,7 @@ x509-parser = "0.18"
 serde-saphyr = "2.1.1"
 rdkafka = { version = "=0.40.0", default-features = false, features = ["tokio", "libz", "ssl-vendored"] }
 apache-avro = "0.23"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+jiff = "0.2"
 
 # librdkafka's default build system is a configure script, which MSVC cannot run.
 [target.'cfg(windows)'.dependencies]

@@ -229,7 +229,7 @@ async fn drive(
         )));
     }
 
-    let timestamp_ms = chrono::Utc::now().timestamp_millis();
+    let timestamp_ms = jiff::Timestamp::now().as_millisecond();
     let headers = record.headers.iter().fold(OwnedHeaders::new(), |all, h| {
         all.insert(RdHeader {
             key: &h.name,

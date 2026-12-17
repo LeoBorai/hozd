@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::client::Header;
@@ -87,10 +86,10 @@ pub struct Delivery {
 impl Delivery {
     /// `users[2] @ 1841 · 17:23:05.120 · 64 B · schema 7`, in local time.
     pub fn summary(&self) -> String {
-        let time = DateTime::from_timestamp_millis(self.timestamp_ms)
+        let time = jiff::Timestamp::from_millisecond(self.timestamp_ms)
             .map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%H:%M:%S%.3f")
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%H:%M:%S%.3f")
                     .to_string()
             })
             .unwrap_or_default();

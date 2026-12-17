@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use apache_avro::Schema;
 use apache_avro::schema::{InnerDecimalSchema, UnionSchema, UuidSchema};
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime};
+use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
@@ -163,10 +165,10 @@ impl<'a> Walker<'a> {
             Schema::Date => {
                 let days = match value.as_str() {
                     Some(text) => {
-                        let date: NaiveDate = text
+                        let date: Date = text
                             .parse()
                             .map_err(|_| wrong("a date like \"2026-01-31\""))?;
-                        date.signed_duration_since(NaiveDate::default()).num_days()
+                        i64::from(date.since(Date::constant(1970, 1, 1)).unwrap().get_days())
                     }
                     None => int(value).ok_or_else(|| wrong("a date"))?,
                 };
@@ -176,17 +178,17 @@ impl<'a> Walker<'a> {
                 long(out, value.as_i64().ok_or_else(|| wrong("long"))?)
             }
             Schema::TimestampMillis | Schema::LocalTimestampMillis => {
-                let n = timestamp(value, |t| Some(t.timestamp_millis()))
+                let n = timestamp(value, |t| Some(t.as_millisecond()))
                     .ok_or_else(|| wrong("milliseconds or an RFC 3339 timestamp"))?;
                 long(out, n);
             }
             Schema::TimestampMicros | Schema::LocalTimestampMicros => {
-                let n = timestamp(value, |t| Some(t.timestamp_micros()))
+                let n = timestamp(value, |t| Some(t.as_microsecond()))
                     .ok_or_else(|| wrong("microseconds or an RFC 3339 timestamp"))?;
                 long(out, n);
             }
             Schema::TimestampNanos | Schema::LocalTimestampNanos => {
-                let n = timestamp(value, |t| t.timestamp_nanos_opt())
+                let n = timestamp(value, |t| i64::try_from(t.as_nanosecond()).ok())
                     .ok_or_else(|| wrong("nanoseconds or an RFC 3339 timestamp"))?;
                 long(out, n);
             }
@@ -504,14 +506,14 @@ fn int(value: &Value) -> Option<i64> {
     Some(i64::from(i32::try_from(value.as_i64()?).ok()?))
 }
 
-fn timestamp(value: &Value, unit: impl Fn(&DateTime<FixedOffset>) -> Option<i64>) -> Option<i64> {
+fn timestamp(value: &Value, unit: impl Fn(&Timestamp) -> Option<i64>) -> Option<i64> {
     match value {
         Value::Number(n) => n.as_i64(),
         Value::String(text) => {
-            let parsed = DateTime::parse_from_rfc3339(text).ok().or_else(|| {
+            let parsed = text.parse::<Timestamp>().ok().or_else(|| {
                 // local timestamps have no offset
-                let naive: NaiveDateTime = text.parse().ok()?;
-                Some(naive.and_utc().fixed_offset())
+                let naive: DateTime = text.parse().ok()?;
+                naive.to_zoned(TimeZone::UTC).ok().map(|z| z.timestamp())
             })?;
             unit(&parsed)
         }
