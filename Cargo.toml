@@ -50,7 +50,7 @@ tonic = { version = "0.14", features = ["tls-aws-lc", "tls-native-roots"] }
 tonic-reflection = "0.14"
 unicode-width = "0.2.3"
 x509-parser = "0.18"
-serde-saphyr = "2.1.1"
+serde-saphyr = "3.1.0"
 rdkafka = { version = "=0.40.0", default-features = false, features = ["tokio", "libz", "ssl-vendored"] }
 apache-avro = "0.23"
 jiff = "0.2"
