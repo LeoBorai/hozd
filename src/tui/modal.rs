@@ -44,7 +44,8 @@ struct Wrapped {
     lines: Vec<Line<'static>>,
 }
 
-/// A response body open for reading. Starts as received; `F` toggles a formatted view.
+/// A response body open for reading. JSON starts pretty-printed, anything else as received;
+/// `F` toggles between the formatted and the received text.
 pub struct Modal {
     title: &'static str,
     raw: String,
@@ -59,12 +60,35 @@ pub struct Modal {
     /// Mouse selection as (anchor, head), each (wrapped row, display column).
     selection: Option<((usize, usize), (usize, usize))>,
     wrapped: RefCell<Option<Wrapped>>,
+    /// The `/` find prompt, while open.
+    search: Option<Search>,
+    /// Matches of the searched text in the wrapped rows, as (row, from col, to col).
+    found: RefCell<Option<(FoundKey, Vec<Match>)>>,
 }
+
+/// The `/` find prompt: what is typed, what was last searched, and the match shown.
+#[derive(Default)]
+struct Search {
+    input: String,
+    query: String,
+    current: usize,
+}
+
+/// What `found` was computed for: the query, the wrap width and whether the view is formatted.
+type FoundKey = (String, usize, bool);
+
+/// A match of the searched text: (wrapped row, from display col, to display col).
+type Match = (usize, usize, usize);
 
 impl Modal {
     pub fn new(raw: String) -> Self {
         let kind = Kind::detect(&raw);
-        Self::with("Response body", raw, kind)
+        let mut modal = Self::with("Response body", raw, kind);
+        // JSON opens pretty-printed; `F` switches to the text as received.
+        if kind == Kind::Json {
+            let _ = modal.toggle_format();
+        }
+        modal
     }
 
     /// The log text from [`super::log::Log::to_text`] under `title`; never formatted.
@@ -84,6 +108,8 @@ impl Modal {
             page: Cell::new(1),
             selection: None,
             wrapped: RefCell::new(None),
+            search: None,
+            found: RefCell::new(None),
         }
     }
 
@@ -226,7 +252,120 @@ impl Modal {
                 lines,
             });
         }
-        f(&cache.as_ref().expect("filled above").lines)
+        let wrapped = cache.as_ref().expect("filled above");
+        self.update_found(wrapped);
+        f(&wrapped.lines)
+    }
+
+    // ---- find ------------------------------------------------------------
+
+    /// Opens the find prompt (keeping the text typed before).
+    pub fn start_search(&mut self) {
+        self.search.get_or_insert_with(Search::default);
+    }
+
+    pub fn search_open(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Closes the prompt and the highlights.
+    pub fn close_search(&mut self) {
+        self.search = None;
+    }
+
+    pub fn search_push(&mut self, c: char) {
+        if let Some(s) = &mut self.search {
+            s.input.push(c);
+        }
+    }
+
+    pub fn search_backspace(&mut self) {
+        if let Some(s) = &mut self.search {
+            s.input.pop();
+        }
+    }
+
+    /// The text typed in the prompt.
+    pub fn search_input(&self) -> &str {
+        self.search.as_ref().map_or("", |s| s.input.as_str())
+    }
+
+    /// `Enter` in the prompt: searches the typed text, or moves to the next match when it
+    /// is the text already searched (`backwards` moves to the previous one).
+    pub fn search_submit(&mut self, backwards: bool) {
+        let Some(s) = &mut self.search else {
+            return;
+        };
+        let fresh = s.input != s.query;
+        if fresh {
+            s.query = s.input.clone();
+            s.current = 0;
+        }
+        let (query, current) = (s.query.clone(), s.current);
+        self.refresh_found();
+        let matches = self.search_highlights();
+        let total = matches.len();
+        let Some(s) = &mut self.search else {
+            return;
+        };
+        if total == 0 || query.is_empty() {
+            s.current = 0;
+            return;
+        }
+        s.current = if fresh {
+            0
+        } else if backwards {
+            (current + total - 1) % total
+        } else {
+            (current + 1) % total
+        };
+        let row = matches[s.current].0;
+        let context = self.page.get() / 2;
+        self.scroll = row.saturating_sub(context).min(self.max_scroll.get());
+    }
+
+    /// (current match 1-based, total) of the searched text; `None` before anything was searched.
+    pub fn search_status(&self) -> Option<(usize, usize)> {
+        let s = self.search.as_ref()?;
+        if s.query.is_empty() {
+            return None;
+        }
+        let total = self.search_highlights().len();
+        Some((if total == 0 { 0 } else { s.current + 1 }, total))
+    }
+
+    /// The matches as (wrapped row, from col, to col, is the current one).
+    pub fn search_highlights(&self) -> Vec<(usize, usize, usize, bool)> {
+        let Some(s) = &self.search else {
+            return Vec::new();
+        };
+        let found = self.found.borrow();
+        let Some((key, matches)) = found.as_ref().filter(|(k, _)| k.0 == s.query) else {
+            return Vec::new();
+        };
+        let _ = key;
+        matches
+            .iter()
+            .enumerate()
+            .map(|(i, &(row, from, to))| (row, from, to, i == s.current))
+            .collect()
+    }
+
+    fn refresh_found(&self) {
+        if let Some(wrapped) = self.wrapped.borrow().as_ref() {
+            self.update_found(wrapped);
+        }
+    }
+
+    fn update_found(&self, wrapped: &Wrapped) {
+        let query = self.search.as_ref().map_or("", |s| s.query.as_str());
+        let key = (query.to_owned(), wrapped.width, wrapped.formatted);
+        let mut found = self.found.borrow_mut();
+        if found.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let matches = find_matches(&wrapped.lines, query);
+        *found = Some((key, matches));
     }
 
     /// Records the viewport so scrolling stops at the end of the text.
@@ -234,6 +373,78 @@ impl Modal {
         self.max_scroll.set(total_rows.saturating_sub(height));
         self.page.set(height.saturating_sub(1).max(1));
     }
+}
+
+/// Where `query` occurs in `lines`, ignoring case, as (row, from col, to col).
+fn find_matches(lines: &[Line<'static>], query: &str) -> Vec<Match> {
+    let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let needle: Vec<char> = query.chars().map(fold).collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (row, line) in lines.iter().enumerate() {
+        let mut cells: Vec<(char, usize, usize)> = Vec::new();
+        let mut col = 0;
+        for c in line.spans.iter().flat_map(|s| s.content.chars()) {
+            let w = c.width().unwrap_or(0);
+            cells.push((fold(c), col, w));
+            col += w;
+        }
+        let mut i = 0;
+        while i + needle.len() <= cells.len() {
+            if cells[i..i + needle.len()]
+                .iter()
+                .zip(&needle)
+                .all(|(cell, n)| cell.0 == *n)
+            {
+                let last = cells[i + needle.len() - 1];
+                out.push((row, cells[i].1, last.1 + last.2.max(1)));
+                i += needle.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// `line` with `style` laid over the cells in display columns `[from, to)`.
+pub fn style_cols(
+    line: Line<'static>,
+    from: usize,
+    to: usize,
+    style: ratatui::style::Style,
+) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut col = 0;
+    for span in line.spans {
+        let mut run = String::new();
+        let mut run_hit = false;
+        for c in span.content.chars() {
+            let hit = col >= from && col < to;
+            if hit != run_hit && !run.is_empty() {
+                let st = if run_hit {
+                    span.style.patch(style)
+                } else {
+                    span.style
+                };
+                spans.push(Span::styled(std::mem::take(&mut run), st));
+            }
+            run_hit = hit;
+            run.push(c);
+            col += c.width().unwrap_or(0);
+        }
+        if !run.is_empty() {
+            let st = if run_hit {
+                span.style.patch(style)
+            } else {
+                span.style
+            };
+            spans.push(Span::styled(run, st));
+        }
+    }
+    Line::from(spans).style(line.style)
 }
 
 /// The text of `line` whose cells start in display columns `[from, to)`.
@@ -376,13 +587,12 @@ mod tests {
     }
 
     #[test]
-    fn f_formats_json_and_toggles_back() {
+    fn json_opens_formatted_and_f_shows_raw() {
         let mut m = Modal::new("{\"a\":[1,2]}".into());
-        assert_eq!(m.displayed(), "{\"a\":[1,2]}");
-        m.toggle_format().unwrap();
         assert!(m.is_formatted());
         assert_eq!(m.displayed(), "{\n  \"a\": [\n    1,\n    2\n  ]\n}");
         m.toggle_format().unwrap();
+        assert!(!m.is_formatted());
         assert_eq!(m.displayed(), "{\"a\":[1,2]}");
     }
 
@@ -447,10 +657,44 @@ mod tests {
     #[test]
     fn wrapped_lines_are_recomputed_when_width_or_view_changes() {
         let mut m = Modal::new("{\"key\":\"a long value that wraps\"}".into());
+        m.toggle_format().unwrap(); // JSON opens formatted; look at the raw text first
         let narrow = m.with_lines(10, |l| l.len());
         let wide = m.with_lines(80, |l| l.len());
         assert!(narrow > wide);
         m.toggle_format().unwrap();
+        assert!(m.is_formatted());
         assert_eq!(m.with_lines(80, |l| l.len()), 3);
+    }
+
+    #[test]
+    fn find_counts_matches_and_cycles_on_enter() {
+        let mut m = Modal::new("one two\nTwo three\ntwo".into());
+        m.with_lines(40, |_| {});
+        m.start_search();
+        for c in "two".chars() {
+            m.search_push(c);
+        }
+        assert_eq!(m.search_status(), None);
+        m.search_submit(false);
+        assert_eq!(m.search_status(), Some((1, 3)));
+        m.search_submit(false);
+        assert_eq!(m.search_status(), Some((2, 3)));
+        m.search_submit(false);
+        m.search_submit(false);
+        assert_eq!(m.search_status(), Some((1, 3)));
+        m.search_submit(true);
+        assert_eq!(m.search_status(), Some((3, 3)));
+    }
+
+    #[test]
+    fn find_without_matches_reports_zero() {
+        let mut m = Modal::new("hello".into());
+        m.with_lines(40, |_| {});
+        m.start_search();
+        m.search_push('z');
+        m.search_submit(false);
+        assert_eq!(m.search_status(), Some((0, 0)));
+        m.close_search();
+        assert!(m.search_highlights().is_empty());
     }
 }

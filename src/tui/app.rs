@@ -2404,6 +2404,27 @@ impl App {
 
     /// Keys typed in the body editor, which depends on the body kind.
     fn body_key(&mut self, key: KeyEvent) {
+        // Alt+C copies the whole body, Alt+X clears it (text-based bodies only).
+        if key.modifiers == KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char('c' | 'x'))
+            && (self.kind != Kind::Http
+                || matches!(self.body_kind, BodyKind::Text | BodyKind::JsonRaw))
+        {
+            if key.code == KeyCode::Char('c') {
+                let text = self.body_text();
+                if text.is_empty() {
+                    self.notice = Some("nothing to copy".into());
+                } else {
+                    self.notice = Some(format!("copied {} bytes to the clipboard", text.len()));
+                    self.clipboard = Some(text);
+                }
+            } else {
+                self.body.select_all();
+                self.body.delete_char();
+                self.notice = Some("body cleared".into());
+            }
+            return;
+        }
         if self.kind != Kind::Http {
             crate::tui::headers::edit(&mut self.body, key);
             return;
@@ -2936,8 +2957,25 @@ impl App {
         let Some(modal) = self.modal.as_mut() else {
             return;
         };
+        // while the find prompt is open, typing goes to it
+        if modal.search_open() {
+            match (code, ctrl) {
+                (KeyCode::Char('c'), true) => self.should_quit = true,
+                (KeyCode::Esc, _) => modal.close_search(),
+                (KeyCode::Enter, _) => modal.search_submit(false),
+                (KeyCode::Backspace, _) => modal.search_backspace(),
+                (KeyCode::Down, _) => modal.scroll_by(1),
+                (KeyCode::Up, _) => modal.scroll_by(-1),
+                (KeyCode::PageDown, _) => modal.scroll_page(1),
+                (KeyCode::PageUp, _) => modal.scroll_page(-1),
+                (KeyCode::Char(c), false) => modal.search_push(c),
+                _ => {}
+            }
+            return;
+        }
         match (code, ctrl) {
             (KeyCode::Char('c'), true) => self.should_quit = true,
+            (KeyCode::Char('/'), _) => modal.start_search(),
             (KeyCode::Esc | KeyCode::Char('q'), _) => self.modal = None,
             (KeyCode::Char('f' | 'F'), _) => {
                 if let Err(message) = modal.toggle_format() {
@@ -3264,7 +3302,12 @@ impl App {
 
     fn click(&mut self, at: Position, areas: &ui::Areas) {
         if areas.logs.contains(at) {
-            if let Some(tab) = ui::left_tab_at(areas.logs, at) {
+            let left = self.left_focus();
+            let prefix = match self.panels().iter().position(|p| *p == left) {
+                Some(i) => format!("[{}] ", i + 1).len() as u16,
+                None => 0,
+            };
+            if let Some(tab) = ui::left_tab_at(areas.logs, at, prefix) {
                 if tab != self.left_tab {
                     self.toggle_variables_panel();
                 }

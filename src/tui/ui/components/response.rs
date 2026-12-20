@@ -16,6 +16,19 @@ use crate::tui::syntax_highlight::json::{highlight_line, pretty};
 use super::super::layout::*;
 use super::*;
 
+/// `512 B`, `1.5 KB`, `2.0 MB`.
+fn human_size(bytes: usize) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < KB * KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{:.1} MB", b / (KB * KB))
+    }
+}
+
 pub(crate) fn draw_right(frame: &mut Frame, app: &App, outcome: Option<&Outcome>, area: Rect) {
     let (status_area, headers_area, body_area) = right_areas(area);
 
@@ -60,13 +73,32 @@ pub(crate) fn draw_right(frame: &mut Frame, app: &App, outcome: Option<&Outcome>
                 Span::raw(format!("  {} ms", k.elapsed.as_millis())),
             ]),
         },
-        Some(Outcome::Response(r)) => Line::from(vec![
-            Span::styled(
-                r.status.to_string(),
-                status_style(r.status).add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(format!("  {} ms", r.elapsed.as_millis())),
-        ]),
+        Some(Outcome::Response(r)) => {
+            let bg = status_color(r.status);
+            let mut spans = vec![Span::styled(
+                format!(" {} ", r.status),
+                Style::new()
+                    .bg(bg)
+                    .fg(contrast_fg(bg))
+                    .add_modifier(Modifier::BOLD),
+            )];
+            if let Some(reason) = reqwest::StatusCode::from_u16(r.status)
+                .ok()
+                .and_then(|s| s.canonical_reason())
+            {
+                spans.push(Span::styled(
+                    format!(" {reason}"),
+                    Style::new().fg(bg).add_modifier(Modifier::BOLD),
+                ));
+            }
+            let size = r.image.as_ref().map_or(r.body.len(), |i| i.len());
+            spans.push(Span::raw(format!(
+                "  {} ms  {}",
+                r.elapsed.as_millis(),
+                human_size(size)
+            )));
+            Line::from(spans)
+        }
         Some(Outcome::Grpc(g)) => match &g.status {
             Some(s) => Line::from(vec![
                 Span::styled(
@@ -303,4 +335,16 @@ pub(crate) fn kafka_body_lines(k: &crate::client::KafkaOutcome) -> Vec<Line<'sta
         );
     }
     lines
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::human_size;
+
+    #[test]
+    fn formats_sizes() {
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(1536), "1.5 KB");
+        assert_eq!(human_size(2 * 1024 * 1024), "2.0 MB");
+    }
 }

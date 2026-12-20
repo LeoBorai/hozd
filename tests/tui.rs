@@ -1213,32 +1213,32 @@ async fn enter_on_the_focused_response_opens_the_reading_panel() {
     assert!(h.app.modal.is_some());
     let out = text(&render(&h.app, 120, 30));
     assert!(
-        out.contains("Response body") && out.contains("JSON") && out.contains("{\"x\":1}"),
+        out.contains("Response body") && out.contains("JSON") && out.contains("\"x\": 1"),
         "{out}"
     );
-    assert!(out.contains("as received"), "opens unformatted");
+    assert!(out.contains("(formatted)"), "JSON opens formatted");
 }
 
 #[tokio::test]
-async fn f_formats_json_and_toggles_back() {
+async fn f_shows_raw_json_and_toggles_back() {
     let mut h = with_response("{\"x\":1}").await;
     focus_response(&mut h.app);
     h.app.handle_key(key(KeyCode::Enter));
 
     h.app.handle_key(key(KeyCode::Char('F')));
-    let formatted = text(&render(&h.app, 120, 30));
-    assert!(
-        formatted.contains("formatted") && formatted.contains("\"x\": 1"),
-        "{formatted}"
-    );
-    assert!(!formatted.contains("{\"x\":1}"));
-
-    h.app.handle_key(key(KeyCode::Char('f')));
     let raw = text(&render(&h.app, 120, 30));
     assert!(
         raw.contains("{\"x\":1}") && raw.contains("as received"),
         "{raw}"
     );
+
+    h.app.handle_key(key(KeyCode::Char('f')));
+    let formatted = text(&render(&h.app, 120, 30));
+    assert!(
+        formatted.contains("(formatted)") && formatted.contains("\"x\": 1"),
+        "{formatted}"
+    );
+    assert!(!formatted.contains("{\"x\":1}"));
 }
 
 #[tokio::test]
@@ -1388,7 +1388,7 @@ async fn long_lines_wrap_instead_of_running_off_screen() {
         out.matches("abab").count() >= 2,
         "wrapped over several rows: {out}"
     );
-    assert!(out.contains("\"}"), "the end of the line is visible");
+    assert!(out.contains("ab\""), "the end of the line is visible");
 }
 
 #[tokio::test]
@@ -1397,10 +1397,10 @@ async fn y_in_the_panel_copies_what_is_shown() {
     focus_response(&mut h.app);
     h.app.handle_key(key(KeyCode::Enter));
     h.app.handle_key(key(KeyCode::Char('y')));
-    assert_eq!(h.app.take_clipboard().as_deref(), Some("{\"x\":1}"));
+    assert_eq!(h.app.take_clipboard().as_deref(), Some("{\n  \"x\": 1\n}"));
     h.app.handle_key(key(KeyCode::Char('F')));
     h.app.handle_key(key(KeyCode::Char('y')));
-    assert_eq!(h.app.take_clipboard().as_deref(), Some("{\n  \"x\": 1\n}"));
+    assert_eq!(h.app.take_clipboard().as_deref(), Some("{\"x\":1}"));
 }
 
 #[tokio::test]
@@ -1429,7 +1429,10 @@ async fn hovered_history_entry_can_be_opened_from_the_response_box() {
     assert_eq!(h.app.view().request.url, "http://x/first");
 
     click(&mut h.app, x, y);
-    assert_eq!(h.app.modal.as_ref().unwrap().displayed(), "{\"x\":1}");
+    assert_eq!(
+        h.app.modal.as_ref().unwrap().displayed(),
+        "{\n  \"x\": 1\n}"
+    );
     assert!(h.fake.requests().is_empty());
 }
 
@@ -2619,11 +2622,11 @@ async fn the_reading_panel_shows_the_array_for_streams_and_the_message_for_unary
     h.app.handle_key(key(KeyCode::Enter));
     let out = grpc_screen(&h.app);
     assert!(
-        out.contains("{\"id\":9}") && !out.contains("[{"),
-        "as received: {out}"
+        out.contains("\"id\": 9") && !out.contains("[{"),
+        "formatted: {out}"
     );
     h.app.handle_key(key(KeyCode::Char('f')));
-    assert!(grpc_screen(&h.app).contains("\"id\": 9"), "F formats it");
+    assert!(grpc_screen(&h.app).contains("{\"id\":9}"), "f shows it raw");
 }
 
 #[tokio::test]

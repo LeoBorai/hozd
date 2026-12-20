@@ -6,9 +6,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::client::Kind;
+use crate::client::{BodyKind, Kind};
 
-use crate::tui::app::App;
+use crate::tui::app::{App, Focus};
 
 use super::super::layout::*;
 
@@ -27,6 +27,44 @@ pub const HELP_WS: &str =
 pub const HELP_KAFKA: &str =
     "Ctrl+G kind | Ctrl+L topics | Ctrl+P topic | Ctrl+O format | Ctrl+S produce | ? keys";
 
+/// Key hints for the focused box; `None` falls back to the hints of the request kind.
+fn focus_hint(app: &App) -> Option<&'static str> {
+    Some(match app.focus {
+        Focus::Url => {
+            "Enter send | Ctrl+A select all | Ctrl+B $vars | Tab next box | Ctrl+S send | ? keys"
+        }
+        Focus::Body => match (app.kind, app.body_kind) {
+            (Kind::Http, BodyKind::Text | BodyKind::JsonRaw)
+            | (Kind::Grpc | Kind::Graphql | Kind::Ws | Kind::Kafka, _) => {
+                "Alt+C copy all | Alt+X clear | Ctrl+A select all | Ctrl+Y body type | Ctrl+S send | ? keys"
+            }
+            (Kind::Http, BodyKind::Json) => {
+                "Enter next field/row | Ctrl+R row type | Space flip bool | Alt+Right/Left nest | Ctrl+D remove | ? keys"
+            }
+            (Kind::Http, BodyKind::Form | BodyKind::Multipart) => {
+                "Enter next field/row | Ctrl+D remove row | @ pick file | Ctrl+Y body type | Ctrl+S send | ? keys"
+            }
+            (Kind::Http, BodyKind::File) => {
+                "type a path, @ picks a file | Ctrl+Y body type | Ctrl+S send | ? keys"
+            }
+        },
+        Focus::Headers => {
+            "Enter next input | Ctrl+D remove row | Ctrl+B $vars | Ctrl+T tabs | Ctrl+S send | ? keys"
+        }
+        Focus::Params => {
+            "Enter next input | Ctrl+D remove row | Ctrl+B $vars | Ctrl+T tabs | Ctrl+S send | ? keys"
+        }
+        Focus::Auth => "Ctrl+R scheme | Ctrl+B $vars | Ctrl+T tabs | Ctrl+S send | ? keys",
+        Focus::Variables => "Ctrl+A select all | Ctrl+S send | Tab next box | ? keys",
+        Focus::Captures => {
+            "Ctrl+D remove row | Ctrl+F freeze | Ctrl+N clear rows | Tab next box | ? keys"
+        }
+        Focus::Response => "Enter open in reader | Ctrl+S send | Tab next box | ? keys",
+        Focus::Logs => "Enter open log | Ctrl+V variables | Tab next box | ? keys",
+        _ => return None,
+    })
+}
+
 pub(crate) fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let text = match &app.status {
         Some(message) => Line::styled(message.clone(), Style::new().fg(Color::Red)),
@@ -35,13 +73,13 @@ pub(crate) fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Style::new().fg(Color::Green),
         ),
         None => Line::styled(
-            match app.kind {
+            focus_hint(app).unwrap_or(match app.kind {
                 Kind::Http => HELP_REST,
                 Kind::Grpc => HELP_GRPC,
                 Kind::Ws => HELP_WS,
                 Kind::Graphql => HELP_GRAPHQL,
                 Kind::Kafka => HELP_KAFKA,
-            },
+            }),
             Style::new().fg(Color::DarkGray),
         ),
     };

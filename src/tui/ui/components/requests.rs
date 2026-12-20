@@ -361,6 +361,38 @@ pub(crate) fn method_span(method: Method) -> Span<'static> {
     Span::styled(format!("{:<6}", method.as_str()), Style::new().fg(color))
 }
 
+/// The color a status code is drawn in (pill background and description text).
+pub(crate) fn status_color(code: u16) -> Color {
+    match code {
+        200..=299 => Color::Rgb(46, 160, 67),
+        300..=399 => Color::Rgb(0, 160, 190),
+        400..=499 => Color::Rgb(210, 153, 34),
+        _ => Color::Rgb(218, 54, 51),
+    }
+}
+
+/// Black or white, whichever reads better on `bg` (WCAG relative luminance).
+pub(crate) fn contrast_fg(bg: Color) -> Color {
+    let Color::Rgb(r, g, b) = bg else {
+        return Color::White;
+    };
+    let lin = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    // contrast with white is 1.05 / (lum + .05); with black (lum + .05) / .05
+    if (lum + 0.05) / 0.05 > 1.05 / (lum + 0.05) {
+        Color::Black
+    } else {
+        Color::White
+    }
+}
+
 pub(crate) fn status_style(code: u16) -> Style {
     Style::new().fg(match code {
         200..=299 => Color::Green,
