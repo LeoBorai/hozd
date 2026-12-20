@@ -2957,8 +2957,25 @@ impl App {
         let Some(modal) = self.modal.as_mut() else {
             return;
         };
+        // while the find prompt is open, typing goes to it
+        if modal.search_open() {
+            match (code, ctrl) {
+                (KeyCode::Char('c'), true) => self.should_quit = true,
+                (KeyCode::Esc, _) => modal.close_search(),
+                (KeyCode::Enter, _) => modal.search_submit(false),
+                (KeyCode::Backspace, _) => modal.search_backspace(),
+                (KeyCode::Down, _) => modal.scroll_by(1),
+                (KeyCode::Up, _) => modal.scroll_by(-1),
+                (KeyCode::PageDown, _) => modal.scroll_page(1),
+                (KeyCode::PageUp, _) => modal.scroll_page(-1),
+                (KeyCode::Char(c), false) => modal.search_push(c),
+                _ => {}
+            }
+            return;
+        }
         match (code, ctrl) {
             (KeyCode::Char('c'), true) => self.should_quit = true,
+            (KeyCode::Char('/'), _) => modal.start_search(),
             (KeyCode::Esc | KeyCode::Char('q'), _) => self.modal = None,
             (KeyCode::Char('f' | 'F'), _) => {
                 if let Err(message) = modal.toggle_format() {
