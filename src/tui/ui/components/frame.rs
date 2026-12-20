@@ -22,7 +22,7 @@ pub(crate) fn block_titled(title: Line<'static>, focused: bool) -> Block<'static
     let color = if focused { Color::Green } else { Color::Gray };
     Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_type(BorderType::Plain)
         .border_style(Style::new().fg(color))
         .title(title)
 }

@@ -63,7 +63,7 @@ pub struct Modal {
     /// The `/` find prompt, while open.
     search: Option<Search>,
     /// Matches of the searched text in the wrapped rows, as (row, from col, to col).
-    found: RefCell<Option<(FoundKey, Vec<(usize, usize, usize)>)>>,
+    found: RefCell<Option<(FoundKey, Vec<Match>)>>,
 }
 
 /// The `/` find prompt: what is typed, what was last searched, and the match shown.
@@ -76,6 +76,9 @@ struct Search {
 
 /// What `found` was computed for: the query, the wrap width and whether the view is formatted.
 type FoundKey = (String, usize, bool);
+
+/// A match of the searched text: (wrapped row, from display col, to display col).
+type Match = (usize, usize, usize);
 
 impl Modal {
     pub fn new(raw: String) -> Self {
@@ -373,7 +376,7 @@ impl Modal {
 }
 
 /// Where `query` occurs in `lines`, ignoring case, as (row, from col, to col).
-fn find_matches(lines: &[Line<'static>], query: &str) -> Vec<(usize, usize, usize)> {
+fn find_matches(lines: &[Line<'static>], query: &str) -> Vec<Match> {
     let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
     let needle: Vec<char> = query.chars().map(fold).collect();
     if needle.is_empty() {
