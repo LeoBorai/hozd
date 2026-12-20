@@ -44,7 +44,8 @@ struct Wrapped {
     lines: Vec<Line<'static>>,
 }
 
-/// A response body open for reading. Starts as received; `F` toggles a formatted view.
+/// A response body open for reading. JSON starts pretty-printed, anything else as received;
+/// `F` toggles between the formatted and the received text.
 pub struct Modal {
     title: &'static str,
     raw: String,
@@ -64,7 +65,12 @@ pub struct Modal {
 impl Modal {
     pub fn new(raw: String) -> Self {
         let kind = Kind::detect(&raw);
-        Self::with("Response body", raw, kind)
+        let mut modal = Self::with("Response body", raw, kind);
+        // JSON opens pretty-printed; `F` switches to the text as received.
+        if kind == Kind::Json {
+            let _ = modal.toggle_format();
+        }
+        modal
     }
 
     /// The log text from [`super::log::Log::to_text`] under `title`; never formatted.
@@ -376,13 +382,12 @@ mod tests {
     }
 
     #[test]
-    fn f_formats_json_and_toggles_back() {
+    fn json_opens_formatted_and_f_shows_raw() {
         let mut m = Modal::new("{\"a\":[1,2]}".into());
-        assert_eq!(m.displayed(), "{\"a\":[1,2]}");
-        m.toggle_format().unwrap();
         assert!(m.is_formatted());
         assert_eq!(m.displayed(), "{\n  \"a\": [\n    1,\n    2\n  ]\n}");
         m.toggle_format().unwrap();
+        assert!(!m.is_formatted());
         assert_eq!(m.displayed(), "{\"a\":[1,2]}");
     }
 
@@ -447,10 +452,12 @@ mod tests {
     #[test]
     fn wrapped_lines_are_recomputed_when_width_or_view_changes() {
         let mut m = Modal::new("{\"key\":\"a long value that wraps\"}".into());
+        m.toggle_format().unwrap(); // JSON opens formatted; look at the raw text first
         let narrow = m.with_lines(10, |l| l.len());
         let wide = m.with_lines(80, |l| l.len());
         assert!(narrow > wide);
         m.toggle_format().unwrap();
+        assert!(m.is_formatted());
         assert_eq!(m.with_lines(80, |l| l.len()), 3);
     }
 }
