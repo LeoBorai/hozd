@@ -470,12 +470,12 @@ const LOGS_LABEL: u16 = 4;
 const VARIABLES_LABEL: u16 = 9;
 
 /// The tab under `at` on the top border of the lower left panel (`logs` is its outer
-/// rect). The title is ` Logs|Variables `.
-pub fn left_tab_at(logs: Rect, at: Position) -> Option<LeftTab> {
+/// rect). The title is ` [n] Logs|Variables `; `prefix` is the width of the `[n] ` panel number.
+pub fn left_tab_at(logs: Rect, at: Position, prefix: u16) -> Option<LeftTab> {
     if at.y != logs.y {
         return None;
     }
-    let offset = at.x.checked_sub(logs.x + 2)?;
+    let offset = at.x.checked_sub(logs.x + 2 + prefix)?;
     match offset {
         o if o < LOGS_LABEL => Some(LeftTab::Logs),
         o if o > LOGS_LABEL && o <= LOGS_LABEL + VARIABLES_LABEL => Some(LeftTab::Variables),

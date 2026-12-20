@@ -3302,7 +3302,12 @@ impl App {
 
     fn click(&mut self, at: Position, areas: &ui::Areas) {
         if areas.logs.contains(at) {
-            if let Some(tab) = ui::left_tab_at(areas.logs, at) {
+            let left = self.left_focus();
+            let prefix = match self.panels().iter().position(|p| *p == left) {
+                Some(i) => format!("[{}] ", i + 1).len() as u16,
+                None => 0,
+            };
+            if let Some(tab) = ui::left_tab_at(areas.logs, at, prefix) {
                 if tab != self.left_tab {
                     self.toggle_variables_panel();
                 }
