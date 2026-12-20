@@ -164,6 +164,7 @@ proto_include = ["~/work/protos"]
 | `Ctrl+R`          | Auth tab: switch scheme (None, Basic, JWT, Free text)              |
 | `Ctrl+G`          | Cycle the request between REST, GraphQL, gRPC, WebSocket and Kafka |
 | `Ctrl+Y`          | REST: next body type (also a click on the type shown on the Body box's border) |
+| `Alt+C` / `Alt+X` | Body editor (text bodies): copy the whole body / clear it |
 | `Ctrl+V`          | Switch the lower left panel between Logs and Variables |
 | `Ctrl+B`          | Use `$variables` in the current section: REST URL params, headers or body; GraphQL, gRPC and WebSocket headers/metadata (also the `[x] $vars` box under the box) |
 | Drag (reading panel) | Select text; it is copied to the clipboard on release (`y` copies the selection, or everything if none) |

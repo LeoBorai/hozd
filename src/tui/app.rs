@@ -2404,6 +2404,27 @@ impl App {
 
     /// Keys typed in the body editor, which depends on the body kind.
     fn body_key(&mut self, key: KeyEvent) {
+        // Alt+C copies the whole body, Alt+X clears it (text-based bodies only).
+        if key.modifiers == KeyModifiers::ALT
+            && matches!(key.code, KeyCode::Char('c' | 'x'))
+            && (self.kind != Kind::Http
+                || matches!(self.body_kind, BodyKind::Text | BodyKind::JsonRaw))
+        {
+            if key.code == KeyCode::Char('c') {
+                let text = self.body_text();
+                if text.is_empty() {
+                    self.notice = Some("nothing to copy".into());
+                } else {
+                    self.notice = Some(format!("copied {} bytes to the clipboard", text.len()));
+                    self.clipboard = Some(text);
+                }
+            } else {
+                self.body.select_all();
+                self.body.delete_char();
+                self.notice = Some("body cleared".into());
+            }
+            return;
+        }
         if self.kind != Kind::Http {
             crate::tui::headers::edit(&mut self.body, key);
             return;
