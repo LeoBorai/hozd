@@ -295,6 +295,143 @@ async fn stored_tab_groups_templates_by_project() {
     assert!(out.contains("api/") && out.contains("Create user"), "{out}");
 }
 
+#[tokio::test]
+async fn slash_filters_projects_by_request_name() {
+    use hozd::model::{Project, Request, RestRequest};
+
+    let mut h = harness().await;
+    let mut users = Project::new("users-api");
+    users
+        .requests
+        .push(Request::rest("Create user", RestRequest::default()));
+    let mut shop = Project::new("shop-api");
+    shop.requests
+        .push(Request::rest("List orders", RestRequest::default()));
+    h.app.projects = vec![users, shop];
+    h.app.set_tab(Tab::Projects);
+    h.app.focus = Focus::List;
+    assert_eq!(h.app.project_rows().len(), 2);
+
+    h.app.handle_key(key(KeyCode::Char('/')));
+    type_text(&mut h.app, "ORDER");
+    let rows = h.app.project_rows();
+    // the matching project opens to show its request
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].name, "shop-api");
+    assert_eq!(rows[1].name, "List orders");
+    assert!(text(&render(&h.app, 120, 30)).contains("/ ORDER"));
+
+    // Enter keeps the filter, Esc clears it
+    h.app.handle_key(key(KeyCode::Enter));
+    assert_eq!(h.app.project_rows().len(), 2);
+    h.app.handle_key(key(KeyCode::Esc));
+    assert_eq!(h.app.project_rows().len(), 2);
+}
+
+#[tokio::test]
+async fn history_groups_requests_by_path_and_lists_last_segments() {
+    use hozd::client::Kind;
+    use hozd::history::Summary;
+    use hozd::tui::{HistoryRow, Msg};
+
+    let mut h = harness().await;
+    let sum = |id: i64, url: &str, status: u16| Summary {
+        id,
+        kind: Kind::Http,
+        method: "GET".into(),
+        url: url.into(),
+        status: Some(status),
+        day: "2026-01-01".into(),
+    };
+    h.app.update(Msg::History(vec![
+        sum(4, "http://h/goo/foo", 200),
+        sum(3, "http://h/goo/bar?x=1", 404),
+        sum(2, "http://h/other/one", 200),
+        sum(1, "http://h/a/b/c/d", 200),
+    ]));
+    h.app.set_tab(Tab::History);
+    let rows = h.app.history_rows();
+    let groups: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            HistoryRow::Path { dir, .. } => Some(dir.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups, ["/goo"], "{rows:?}");
+    let out = text(&render(&h.app, 200, 30));
+    assert!(
+        out.contains("/goo") && out.contains("bar?x=1") && out.contains("/other/one"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn slash_filters_history_and_the_help_hints_it() {
+    use hozd::client::Kind;
+    use hozd::history::Summary;
+
+    let mut h = harness().await;
+    let sum = |id: i64, url: &str, status: u16| Summary {
+        id,
+        kind: Kind::Http,
+        method: "GET".into(),
+        url: url.into(),
+        status: Some(status),
+        day: "2026-01-01".into(),
+    };
+    h.app.update(Msg::History(vec![
+        sum(2, "http://h/users/7", 200),
+        sum(1, "http://h/orders/9", 404),
+    ]));
+    h.app.set_tab(Tab::History);
+    h.app.focus = Focus::List;
+    assert!(text(&render(&h.app, 140, 30)).contains("/ search"));
+
+    h.app.handle_key(key(KeyCode::Char('/')));
+    type_text(&mut h.app, "orders");
+    let entries = |app: &App| {
+        app.history_rows()
+            .iter()
+            .filter(|r| matches!(r, hozd::tui::HistoryRow::Entry(_)))
+            .count()
+    };
+    assert_eq!(entries(&h.app), 1);
+    assert!(text(&render(&h.app, 140, 30)).contains("/ orders"));
+    h.app.handle_key(key(KeyCode::Enter));
+    h.app.handle_key(key(KeyCode::Esc));
+    assert_eq!(entries(&h.app), 2);
+}
+
+#[tokio::test]
+async fn ctrl_e_in_the_response_saves_it_to_a_file() {
+    let mut h = harness().await;
+    h.app.update(Msg::Sent(Outcome::Response(ok_response())));
+    h.app.focus = Focus::Response;
+    h.app.handle_key(ctrl('e'));
+    let export = h.app.export.as_ref().expect("the export prompt opens");
+    let name = export.input.lines().join("");
+    assert!(name.ends_with(&format!(".{}", export.ext)), "{name}");
+    assert!(text(&render(&h.app, 120, 30)).contains("Export response"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out.txt");
+    h.app.handle_key(ctrl('a'));
+    type_text(&mut h.app, target.to_str().unwrap());
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(h.app.export.is_none(), "{:?}", h.app.notice);
+    assert!(target.exists());
+
+    // an existing file is only replaced by a second Enter
+    h.app.handle_key(ctrl('e'));
+    h.app.handle_key(ctrl('a'));
+    type_text(&mut h.app, target.to_str().unwrap());
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(h.app.export.as_ref().is_some_and(|e| e.error.is_some()));
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(h.app.export.is_none());
+}
+
 // ---- editor ------------------------------------------------------------
 
 #[tokio::test]

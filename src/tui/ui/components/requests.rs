@@ -23,8 +23,33 @@ pub(crate) fn draw_left(frame: &mut Frame, app: &App, area: Rect) {
 
 pub(crate) fn draw_requests(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::List;
-    let outer = block(&numbered(app, Focus::List, "Requests"), focused);
+    let mut outer = block(&numbered(app, Focus::List, "Requests"), focused);
+    // the filter shows on the bottom border, so the rows keep their place
+    let searching = matches!(app.tab, Tab::Projects | Tab::History)
+        && (app.search_input().is_some() || !app.search_text().is_empty());
+    if searching {
+        let hint = if app.search_input().is_some() {
+            ""
+        } else {
+            "  Esc clears"
+        };
+        outer = outer.title_bottom(Line::from(vec![
+            Span::styled(" / ", Style::new().fg(Color::Yellow)),
+            Span::raw(app.search_text().to_owned()),
+            Span::styled(format!("{hint} "), Style::new().fg(Color::DarkGray)),
+        ]));
+    }
     frame.render_widget(outer, area);
+    if searching
+        && focused
+        && let Some(input) = app.search_input()
+    {
+        let x = (area.x + 3 + input.cursor().1 as u16).min(area.right().saturating_sub(2));
+        frame.set_cursor_position(ratatui::layout::Position::new(
+            x,
+            area.bottom().saturating_sub(1),
+        ));
+    }
 
     let (tabs, list) = left_areas(area);
     // The Stored tab is hidden; Projects and History are shown.
@@ -47,7 +72,7 @@ pub(crate) fn draw_requests(frame: &mut Frame, app: &App, area: Rect) {
     let (items, selected_row) = match app.tab {
         Tab::Projects => project_rows(app),
         Tab::Stored => stored_rows(app),
-        Tab::History => history_rows(app),
+        Tab::History => history_rows(app, list.width as usize),
     };
     let mut state = ListState::default()
         .with_selected(selected_row)
@@ -244,15 +269,25 @@ pub(crate) fn stored_rows(app: &App) -> (Vec<ListItem<'static>>, Option<usize>) 
     (rows, selected)
 }
 
-pub(crate) fn history_rows(app: &App) -> (Vec<ListItem<'static>>, Option<usize>) {
+pub(crate) fn history_rows(app: &App, width: usize) -> (Vec<ListItem<'static>>, Option<usize>) {
     if app.history.is_empty() {
         return (vec![dim("no requests sent yet")], None);
     }
     let selected = app.history_sel;
+    // the path of the group whose entries are being listed
+    let mut group_dir: Option<String> = None;
     let rows = app
         .history_rows()
         .into_iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(at, row)| {
+            // only the highlighted row scrolls its long text
+            let tick = (at == selected).then_some(app.frame);
+            match &row {
+                HistoryRow::Path { dir, .. } => group_dir = Some(dir.clone()),
+                HistoryRow::Entry(_) => {}
+                _ => group_dir = None,
+            }
             let line = match row {
                 HistoryRow::Day { day, open } => Line::from(vec![
                     Span::raw(if open { "\u{25bc} " } else { "\u{25b6} " }),
@@ -268,9 +303,25 @@ pub(crate) fn history_rows(app: &App) -> (Vec<ListItem<'static>>, Option<usize>)
                             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
                     ),
                 ]),
+                HistoryRow::Path { dir, open, .. } => {
+                    let head = 4;
+                    Line::from(vec![
+                        Span::raw("    "),
+                        Span::raw(if open { "\u{25bc} " } else { "\u{25b6} " }),
+                        Span::styled(
+                            marquee(&dir, width.saturating_sub(head + 2), tick),
+                            Style::new().fg(Color::Cyan),
+                        ),
+                    ])
+                }
                 HistoryRow::Entry(i) => {
-                    let mut line = entry_line(&app.history[i]);
-                    line.spans.insert(0, Span::raw("    "));
+                    // under a path group only the last segment is shown
+                    let grouped =
+                        group_dir.is_some() && app.history[i].path_dir() == group_dir.as_deref();
+                    let indent = if grouped { 6 } else { 4 };
+                    let mut line =
+                        entry_line(&app.history[i], grouped, width.saturating_sub(indent), tick);
+                    line.spans.insert(0, Span::raw(" ".repeat(indent)));
                     line
                 }
             };
@@ -281,7 +332,7 @@ pub(crate) fn history_rows(app: &App) -> (Vec<ListItem<'static>>, Option<usize>)
 }
 
 /// One request under its host: status, method, and the URI instead of the full URL.
-fn entry_line(s: &Summary) -> Line<'static> {
+fn entry_line(s: &Summary, grouped: bool, room: usize, tick: Option<usize>) -> Line<'static> {
     let status = |code: Option<u16>| match code {
         Some(code) => Span::styled(code.to_string(), status_style(code)),
         None => Span::styled("ERR", Style::new().fg(Color::Red)),
@@ -292,7 +343,8 @@ fn entry_line(s: &Summary) -> Line<'static> {
                 Ok(method) => method_span(method),
                 Err(_) => Span::raw(format!("{:<6}", s.method)),
             };
-            (status(s.status), method, format!(" {}", s.uri()))
+            let target = if grouped { s.last_segment() } else { s.uri() };
+            (status(s.status), method, format!(" {target}"))
         }
         Kind::Graphql => (
             status(s.status),
@@ -327,13 +379,39 @@ fn entry_line(s: &Summary) -> Line<'static> {
             )
         }
     };
+    // what is left of the row after the status and method
+    let head = 2 + status.width() + 1 + tag.width();
     Line::from(vec![
         Span::raw("  "),
         status,
         Span::raw(" "),
         tag,
-        Span::raw(target),
+        Span::raw(marquee(&target, room.saturating_sub(head), tick)),
     ])
+}
+
+/// `text` as it fits `width` columns: whole when it fits, otherwise cut, or while `tick`
+/// is given scrolled along, with a pause and a gap before it wraps around.
+pub(crate) fn marquee(text: &str, width: usize, tick: Option<usize>) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= width || width == 0 {
+        return text.to_owned();
+    }
+    let Some(tick) = tick else {
+        let kept: String = chars.iter().take(width - 1).collect();
+        return format!("{kept}…");
+    };
+    const GAP: usize = 4;
+    const PAUSE: usize = 6;
+    let cycle = chars.len() + GAP;
+    // rest on the start for a moment, then move one column per tick
+    let at = (tick % (cycle + PAUSE)).saturating_sub(PAUSE);
+    (0..width)
+        .map(|i| {
+            let j = (at + i) % cycle;
+            chars.get(j).copied().unwrap_or(' ')
+        })
+        .collect()
 }
 
 /// `user.v1.UserService/GetUser` -> `UserService/GetUser`.

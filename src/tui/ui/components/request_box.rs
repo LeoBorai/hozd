@@ -155,7 +155,7 @@ pub(crate) fn draw_request_box(
         (RequestTab::Body, false) if request.kind == Kind::Http => {
             draw_http_body(frame, app, body_inner)
         }
-        (RequestTab::Body, false) => render_editor(
+        (RequestTab::Body, false) => render_editor_scrolled(
             frame,
             &app.body,
             body_inner,
@@ -169,6 +169,7 @@ pub(crate) fn draw_request_box(
             } else {
                 Syntax::Json
             },
+            Some(&app.body_scroll),
         ),
         (RequestTab::Variables, false) => render_editor(
             frame,
@@ -185,8 +186,22 @@ pub(crate) fn draw_request_box(
 fn draw_http_body(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::Body;
     match app.body_kind {
-        BodyKind::Text => render_editor(frame, &app.body, area, focused, Syntax::Plain),
-        BodyKind::JsonRaw => render_editor(frame, &app.body, area, focused, Syntax::Json),
+        BodyKind::Text => render_editor_scrolled(
+            frame,
+            &app.body,
+            area,
+            focused,
+            Syntax::Auto,
+            Some(&app.body_scroll),
+        ),
+        BodyKind::JsonRaw => render_editor_scrolled(
+            frame,
+            &app.body,
+            area,
+            focused,
+            Syntax::Json,
+            Some(&app.body_scroll),
+        ),
         BodyKind::Json => draw_json_rows(frame, app, area),
         BodyKind::Form => draw_pair_rows(
             frame,

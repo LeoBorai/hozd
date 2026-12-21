@@ -99,6 +99,28 @@ impl Summary {
         split_url(&self.url).0
     }
 
+    /// The path before its last segment (`/api/users` for `/api/users/7?x=1`), for the
+    /// kinds whose URL has a path worth grouping by; `None` for the rest and for a path
+    /// of one segment.
+    pub fn path_dir(&self) -> Option<&str> {
+        if !matches!(self.kind, Kind::Http | Kind::Graphql) {
+            return None;
+        }
+        let path = self.uri().split(['?', '#']).next().unwrap_or("");
+        let path = path.strip_suffix('/').unwrap_or(path);
+        let dir = &path[..path.rfind('/')?];
+        (!dir.is_empty()).then_some(dir)
+    }
+
+    /// The last segment of the path with its query: `7?x=1` for `/api/users/7?x=1`.
+    pub fn last_segment(&self) -> &str {
+        let uri = self.uri();
+        let path_end = uri.find(['?', '#']).unwrap_or(uri.len());
+        let path = uri[..path_end].trim_end_matches('/');
+        let start = path.rfind('/').map_or(0, |i| i + 1);
+        &uri[start..]
+    }
+
     /// The path and query of the URL; `/` when it has none.
     pub fn uri(&self) -> &str {
         split_url(&self.url).1

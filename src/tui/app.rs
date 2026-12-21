@@ -29,6 +29,7 @@ use crate::vars::{self, Vars};
 use super::auth::{self, AuthEditor, Scheme};
 use super::commands::{Action, Command, commands_for};
 use super::complete::{self, Suggestion};
+use super::export;
 use super::headers::{Col, HeaderEditor};
 use super::json_editor::{JsonCol, JsonEditor};
 use super::log::{Level, Log};
@@ -99,8 +100,70 @@ pub enum HistoryRow {
         host: String,
         open: bool,
     },
-    /// A request, as an index into [`App::history`].
+    /// Requests of one host that share a path up to the last segment (`/api/users` for
+    /// `/api/users/1` and `/api/users/2`), inside a host group.
+    Path {
+        day: String,
+        host: String,
+        dir: String,
+        open: bool,
+    },
+    /// A request, as an index into [`App::history`]. Under a [`Path`](Self::Path) row it
+    /// shows only the last path segment.
     Entry(usize),
+}
+
+/// The prompt that saves the response shown to a file.
+pub struct Export {
+    /// The path being typed; a leading `@` opens the file helper, `~` is the home directory.
+    pub input: TextArea<'static>,
+    /// What gets written.
+    bytes: Vec<u8>,
+    /// The `Content-Type` of the response, when it had one.
+    pub content_type: Option<String>,
+    /// The extension the content type suggests.
+    pub ext: &'static str,
+    /// The name used when the input is empty or a directory.
+    default_name: String,
+    /// The files and directories that continue what is typed.
+    pub items: Vec<Suggestion>,
+    pub sel: Option<usize>,
+    /// Why the last save failed, or that the file exists.
+    pub error: Option<String>,
+    /// The file exists and the next Enter overwrites it.
+    overwrite: bool,
+}
+
+impl Export {
+    fn text(&self) -> String {
+        self.input.lines().join("")
+    }
+
+    /// Recomputes the suggestions for the text typed.
+    fn refresh(&mut self) {
+        let text = self.text();
+        self.error = None;
+        self.overwrite = false;
+        self.sel = None;
+        // files are only listed once a path is being typed: `@`, `~`, `/` or `.`
+        let (mark, typed) = match text.strip_prefix('@') {
+            Some(rest) => ("@", rest),
+            None => ("", text.as_str()),
+        };
+        let browsing = !mark.is_empty() || typed.starts_with(['~', '/', '.']);
+        self.items = if browsing {
+            complete::complete_files(typed)
+                .into_iter()
+                .map(|s| Suggestion {
+                    text: format!("{mark}{}", s.text),
+                    dir: s.dir,
+                    ..Suggestion::default()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
 }
 
 /// What a name typed on a create row of the Projects list will create.
@@ -445,6 +508,8 @@ pub enum SuggestTarget {
     Schema,
     /// An `@file` of the request body.
     Body,
+    /// A `$variable` typed in a text body.
+    Var,
 }
 
 /// Image bytes and their drawable form, `None` when they do not decode.
@@ -461,6 +526,13 @@ pub struct App {
     pub open_nodes: HashSet<String>,
     /// Selected row of [`App::project_rows`].
     pub projects_sel: usize,
+    /// The request-name filter of the Projects list; empty shows everything.
+    pub filter: String,
+    /// The filter being typed, `None` once Enter or Esc closed the input.
+    pub filter_input: Option<TextArea<'static>>,
+    /// Same for the History list: matched against the method, URL and status.
+    pub history_filter: String,
+    pub history_filter_input: Option<TextArea<'static>>,
     /// The project request the editor is bound to: its edits are copied into the project
     /// as they are made, and saved when the request is sent or the editor loses focus.
     bound: Option<String>,
@@ -470,6 +542,8 @@ pub struct App {
     bound_dirty: bool,
     /// The deletion waiting for an answer.
     pub confirm: Option<Confirm>,
+    /// The prompt for the file the response is saved to.
+    pub export: Option<Export>,
     /// Id of the project whose context is open in the Projects list.
     pub project_ctx: Option<String>,
     /// The name being typed for a new project, while the Projects list asks for one.
@@ -525,6 +599,8 @@ pub struct App {
     pub captures: HeaderEditor,
     /// The captured values, substituted for `$name` in REST bodies.
     pub vars: Vars,
+    /// How far the text body is scrolled.
+    pub body_scroll: Cell<ui::EditorScroll>,
     /// Whether `$name` in the REST body is replaced by the variable's value.
     pub vars_body: bool,
     /// Same for the REST header values.
@@ -647,8 +723,13 @@ impl App {
             projects: Vec::new(),
             open_nodes: HashSet::new(),
             projects_sel: 0,
+            filter: String::new(),
+            filter_input: None,
+            history_filter: String::new(),
+            history_filter_input: None,
             project_ctx: None,
             confirm: None,
+            export: None,
             bound: None,
             bound_last: None,
             bound_dirty: false,
@@ -681,6 +762,7 @@ impl App {
             left_tab: LeftTab::default(),
             captures: HeaderEditor::default(),
             vars: Vars::default(),
+            body_scroll: Cell::default(),
             vars_body: true,
             vars_headers: true,
             vars_params: true,
@@ -1239,7 +1321,7 @@ impl App {
     pub fn selected_summary(&self) -> Option<&Summary> {
         match self.history_rows().get(self.history_sel)? {
             HistoryRow::Entry(i) => self.history.get(*i),
-            HistoryRow::Day { .. } | HistoryRow::Host { .. } => None,
+            HistoryRow::Day { .. } | HistoryRow::Host { .. } | HistoryRow::Path { .. } => None,
         }
     }
 
@@ -1250,7 +1332,19 @@ impl App {
         // `history` is newest first
         type Hosts<'a> = Vec<(&'a str, Vec<usize>)>;
         let mut days: Vec<(&str, Hosts)> = Vec::new();
-        for (i, s) in self.history.iter().enumerate() {
+        let q = self.history_filter.trim().to_lowercase();
+        let wanted = |s: &Summary| {
+            q.is_empty()
+                || format!(
+                    "{} {} {}",
+                    s.method,
+                    s.url,
+                    s.status.map_or(String::new(), |c| c.to_string())
+                )
+                .to_lowercase()
+                .contains(&q)
+        };
+        for (i, s) in self.history.iter().enumerate().filter(|(_, s)| wanted(s)) {
             let at = match days.iter().position(|(d, _)| *d == s.day) {
                 Some(at) => at,
                 None => {
@@ -1266,7 +1360,8 @@ impl App {
         }
         let mut out = Vec::new();
         for (day, hosts) in days {
-            let day_open = !self.history_closed.contains(day);
+            // a filter opens every group, to show what matched
+            let day_open = !q.is_empty() || !self.history_closed.contains(day);
             out.push(HistoryRow::Day {
                 day: day.to_owned(),
                 open: day_open,
@@ -1275,18 +1370,64 @@ impl App {
                 continue;
             }
             for (host, items) in hosts {
-                let open = !self.history_closed.contains(&history_group_key(day, host));
+                let open =
+                    !q.is_empty() || !self.history_closed.contains(&history_group_key(day, host));
                 out.push(HistoryRow::Host {
                     day: day.to_owned(),
                     host: host.to_owned(),
                     open,
                 });
                 if open {
-                    out.extend(items.into_iter().map(HistoryRow::Entry));
+                    self.push_host_entries(&mut out, day, host, items);
                 }
             }
         }
         out
+    }
+
+    /// The entries of one host: requests sharing the path before their last segment are
+    /// grouped under a [`HistoryRow::Path`] row, the others stand alone.
+    fn push_host_entries(
+        &self,
+        out: &mut Vec<HistoryRow>,
+        day: &str,
+        host: &str,
+        items: Vec<usize>,
+    ) {
+        let dir_of = |i: usize| self.history[i].path_dir().map(str::to_owned);
+        let mut done: Vec<String> = Vec::new();
+        for &i in &items {
+            let Some(dir) = dir_of(i) else {
+                out.push(HistoryRow::Entry(i));
+                continue;
+            };
+            let members: Vec<usize> = items
+                .iter()
+                .copied()
+                .filter(|&j| dir_of(j).as_deref() == Some(dir.as_str()))
+                .collect();
+            if members.len() < 2 {
+                out.push(HistoryRow::Entry(i));
+                continue;
+            }
+            if done.contains(&dir) {
+                continue;
+            }
+            done.push(dir.clone());
+            let open = !self.history_filter.trim().is_empty()
+                || !self
+                    .history_closed
+                    .contains(&history_path_key(day, host, &dir));
+            out.push(HistoryRow::Path {
+                day: day.to_owned(),
+                host: host.to_owned(),
+                dir,
+                open,
+            });
+            if open {
+                out.extend(members.into_iter().map(HistoryRow::Entry));
+            }
+        }
     }
 
     /// Opens or closes the day or host group on History row `row`.
@@ -1294,6 +1435,7 @@ impl App {
         let key = match self.history_rows().into_iter().nth(row) {
             Some(HistoryRow::Day { day, .. }) => day,
             Some(HistoryRow::Host { day, host, .. }) => history_group_key(&day, &host),
+            Some(HistoryRow::Path { day, host, dir, .. }) => history_path_key(&day, &host, &dir),
             _ => return,
         };
         if !self.history_closed.remove(&key) {
@@ -1311,14 +1453,23 @@ impl App {
     /// per project. Inside one: that project (open), then its directories (nested) and
     /// requests.
     pub fn project_rows(&self) -> Vec<ProjectRow> {
+        /// Whether a request name matches the lower-cased filter `q` (all match when empty).
+        fn hit(name: &str, q: &str) -> bool {
+            q.is_empty() || name.to_lowercase().contains(q)
+        }
+        fn dir_has_hit(d: &Directory, q: &str) -> bool {
+            d.requests.iter().any(|r| hit(&r.name, q))
+                || d.directories.iter().any(|d| dir_has_hit(d, q))
+        }
         fn request_rows(
             out: &mut Vec<ProjectRow>,
             requests: &[crate::model::Request],
             depth: usize,
             project: usize,
             parent: Option<&str>,
+            q: &str,
         ) {
-            for r in requests {
+            for r in requests.iter().filter(|r| hit(&r.name, q)) {
                 let method = r
                     .api
                     .as_rest()
@@ -1342,9 +1493,14 @@ impl App {
             depth: usize,
             project: usize,
             parent: Option<&str>,
+            q: &str,
         ) {
             for d in dirs {
-                let is_open = open.contains(&d.id);
+                // a filter opens every directory that holds a match and hides the rest
+                if !q.is_empty() && !dir_has_hit(d, q) {
+                    continue;
+                }
+                let is_open = !q.is_empty() || open.contains(&d.id);
                 out.push(ProjectRow {
                     depth,
                     id: d.id.clone(),
@@ -1355,19 +1511,40 @@ impl App {
                     parent: parent.map(str::to_owned),
                 });
                 if is_open {
-                    dir_rows(out, open, &d.directories, depth + 1, project, Some(&d.id));
-                    request_rows(out, &d.requests, depth + 1, project, Some(&d.id));
+                    dir_rows(
+                        out,
+                        open,
+                        &d.directories,
+                        depth + 1,
+                        project,
+                        Some(&d.id),
+                        q,
+                    );
+                    request_rows(out, &d.requests, depth + 1, project, Some(&d.id), q);
                 }
             }
         }
 
         let ctx = self.project_ctx_index();
+        let q = self.filter.trim().to_lowercase();
         let mut out = Vec::new();
         for (pi, p) in self.projects.iter().enumerate() {
             if ctx.is_some_and(|c| c != pi) {
                 continue;
             }
-            let is_open = ctx == Some(pi);
+            // outside a project the filter keeps the projects that hold a match
+            if ctx.is_none()
+                && !q.is_empty()
+                && !p.name.to_lowercase().contains(&q)
+                && !p.all_requests().iter().any(|r| hit(&r.name, &q))
+            {
+                continue;
+            }
+            // a filter opens the projects that hold a match, to show it
+            let is_open = ctx == Some(pi)
+                || (ctx.is_none()
+                    && !q.is_empty()
+                    && p.all_requests().iter().any(|r| hit(&r.name, &q)));
             out.push(ProjectRow {
                 depth: 0,
                 id: p.id.clone(),
@@ -1378,8 +1555,8 @@ impl App {
                 parent: None,
             });
             if is_open {
-                dir_rows(&mut out, &self.open_nodes, &p.directories, 1, pi, None);
-                request_rows(&mut out, &p.requests, 1, pi, None);
+                dir_rows(&mut out, &self.open_nodes, &p.directories, 1, pi, None, &q);
+                request_rows(&mut out, &p.requests, 1, pi, None, &q);
             }
         }
         out
@@ -1632,6 +1809,93 @@ impl App {
     }
 
     /// Keys typed while a new project, directory or request name is being entered.
+    /// The filter of the list on show: Projects or History.
+    pub fn search_text(&self) -> &str {
+        if self.tab == Tab::History {
+            &self.history_filter
+        } else {
+            &self.filter
+        }
+    }
+
+    /// The filter being typed on the list on show.
+    pub fn search_input(&self) -> Option<&TextArea<'static>> {
+        if self.tab == Tab::History {
+            self.history_filter_input.as_ref()
+        } else {
+            self.filter_input.as_ref()
+        }
+    }
+
+    fn search_input_mut(&mut self) -> &mut Option<TextArea<'static>> {
+        if self.tab == Tab::History {
+            &mut self.history_filter_input
+        } else {
+            &mut self.filter_input
+        }
+    }
+
+    /// Keys typed in a list filter: text edits it, Enter keeps it and leaves the input,
+    /// Esc clears it, Up and Down move over the matches.
+    fn filter_key(&mut self, key: KeyEvent) {
+        let Some(input) = self.search_input_mut() else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                *self.search_input_mut() = None;
+                self.set_filter(String::new());
+            }
+            KeyCode::Enter => *self.search_input_mut() = None,
+            KeyCode::Down => self.move_selection(1),
+            KeyCode::Up => self.move_selection(-1),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.should_quit = true;
+            }
+            _ => {
+                crate::tui::headers::edit(input, key);
+                let text = input.lines().join("");
+                self.set_filter(text);
+            }
+        }
+    }
+
+    /// Applies a new filter and puts the selection on the first match.
+    fn set_filter(&mut self, text: String) {
+        if text == self.search_text() {
+            return;
+        }
+        if self.tab == Tab::History {
+            self.history_filter = text;
+            self.history_sel = self
+                .history_rows()
+                .iter()
+                .position(|r| matches!(r, HistoryRow::Entry(_)))
+                .unwrap_or(0);
+            self.last_click = None;
+            self.scroll = 0;
+            self.request_preview();
+            return;
+        }
+        self.filter = text;
+        self.projects_sel = self
+            .panel_rows()
+            .iter()
+            .position(|r| {
+                matches!(r, PanelRow::Node(n) if matches!(n.kind, ProjectRowKind::Request { .. }))
+            })
+            .or_else(|| {
+                self.panel_rows()
+                    .iter()
+                    .position(|r| matches!(r, PanelRow::Node(_)))
+            })
+            .unwrap_or(0);
+        self.last_click = None;
+        self.scroll = 0;
+        self.note_node();
+        self.request_preview();
+    }
+
     fn naming_key(&mut self, key: KeyEvent) {
         let Some(name) = &mut self.naming else {
             return;
@@ -1903,6 +2167,11 @@ impl App {
         }
     }
 
+    /// Whether the History list may be scrolling a long line, which needs the ticks.
+    pub fn marquee_running(&self) -> bool {
+        self.tab == Tab::History && self.focus == Focus::List && !self.history.is_empty()
+    }
+
     /// Advances the loader animation.
     pub fn tick(&mut self) {
         self.frame = self.frame.wrapping_add(1);
@@ -2087,8 +2356,19 @@ impl App {
         if self.confirm.is_some() {
             return self.confirm_key(key.code, ctrl);
         }
+        if self.export.is_some() {
+            return self.export_key(key);
+        }
         if self.naming.is_some() && self.focus == Focus::List {
             return self.naming_key(key);
+        }
+        if self.focus == Focus::List && matches!(self.tab, Tab::Projects | Tab::History) {
+            if self.search_input().is_some() {
+                return self.filter_key(key);
+            }
+            if key.code == KeyCode::Esc && !self.search_text().is_empty() {
+                return self.set_filter(String::new());
+            }
         }
 
         // In the Projects list: Ctrl+Shift+R / Ctrl+Shift+D add a request / directory to
@@ -2179,7 +2459,23 @@ impl App {
             {
                 Some(Action::LoadSchema)
             }
+            // in a text body Ctrl+X clears it, unless a call is running to cancel
+            (KeyCode::Char('x'), true)
+                if self.focus == Focus::Body
+                    && self.text_body_shown()
+                    && !self.sending
+                    && !self.ws_open() =>
+            {
+                self.body.select_all();
+                self.body.delete_char();
+                self.notice = Some("body cleared".into());
+                return;
+            }
             (KeyCode::Char('x'), true) => Some(Action::Cancel),
+            // in the response box Ctrl+E saves the response to a file
+            (KeyCode::Char('e'), true) if self.focus == Focus::Response => {
+                return self.open_export();
+            }
             (KeyCode::Char('e'), true) => Some(Action::OpenLog),
             (KeyCode::Char('v'), true) => Some(Action::ToggleVariablesPanel),
             (KeyCode::Char('b'), true) => Some(Action::ToggleVars),
@@ -2198,7 +2494,9 @@ impl App {
         if let Some(action) = action {
             return self.run_action(action);
         }
+        let in_text_body = self.focus == Focus::Body && self.text_body_shown();
         match key.code {
+            KeyCode::PageDown | KeyCode::PageUp if in_text_body => {}
             KeyCode::PageDown => return self.scroll = self.scroll.saturating_add(5),
             KeyCode::PageUp => return self.scroll = self.scroll.saturating_sub(5),
             _ => {}
@@ -2425,6 +2723,15 @@ impl App {
             }
             return;
         }
+        if self.text_body_shown() && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            let page = self.body_scroll.get().page();
+            let up = key.code == KeyCode::PageUp;
+            for _ in 0..page {
+                self.body
+                    .move_cursor(if up { CursorMove::Up } else { CursorMove::Down });
+            }
+            return;
+        }
         if self.kind != Kind::Http {
             crate::tui::headers::edit(&mut self.body, key);
             return;
@@ -2470,6 +2777,126 @@ impl App {
         }
     }
 
+    /// Opens the prompt that saves the response shown in the right panel to a file.
+    pub fn open_export(&mut self) {
+        let view = self.view();
+        let url = view.request.url.clone();
+        let (bytes, content_type, text) = match view.outcome {
+            Some(Outcome::Response(r)) => (
+                r.image
+                    .as_ref()
+                    .map_or_else(|| r.body.clone().into_bytes(), |i| i.to_vec()),
+                r.content_type().map(str::to_owned),
+                r.body.clone(),
+            ),
+            Some(Outcome::Grpc(g)) => {
+                let t = g.body_text();
+                (
+                    t.clone().into_bytes(),
+                    Some("application/json".to_owned()),
+                    t,
+                )
+            }
+            Some(Outcome::Ws(w)) => {
+                let t = w.body_text();
+                (t.clone().into_bytes(), None, t)
+            }
+            Some(Outcome::Kafka(k)) => {
+                let t = k.body_text();
+                (t.clone().into_bytes(), None, t)
+            }
+            Some(Outcome::Error(_)) | None => {
+                self.notice = Some("no response to export".into());
+                return;
+            }
+        };
+        if bytes.is_empty() {
+            self.notice = Some("the response body is empty".into());
+            return;
+        }
+        let ext = export::extension(content_type.as_deref(), &text);
+        let default_name = export::default_name(&jiff::Zoned::now(), &url, ext);
+        self.export = Some(Export {
+            input: single_line(&default_name),
+            bytes,
+            content_type,
+            ext,
+            default_name,
+            items: Vec::new(),
+            sel: None,
+            error: None,
+            overwrite: false,
+        });
+    }
+
+    fn export_key(&mut self, key: KeyEvent) {
+        let Some(export) = &mut self.export else {
+            return;
+        };
+        let count = export.items.len();
+        match key.code {
+            KeyCode::Esc => self.export = None,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.should_quit = true;
+            }
+            KeyCode::Down if count > 0 => {
+                export.sel = Some(export.sel.map_or(0, |i| (i + 1).min(count - 1)));
+            }
+            KeyCode::Up if count > 0 => {
+                export.sel = match export.sel {
+                    None | Some(0) => None,
+                    Some(i) => Some(i - 1),
+                };
+            }
+            KeyCode::Tab if count > 0 => {
+                let at = export.sel.unwrap_or(0);
+                self.accept_export_item(at);
+            }
+            KeyCode::Enter if export.sel.is_some() => {
+                let at = export.sel.unwrap_or(0);
+                self.accept_export_item(at);
+            }
+            KeyCode::Enter => self.save_export(),
+            _ => {
+                crate::tui::headers::edit(&mut export.input, key);
+                export.refresh();
+            }
+        }
+    }
+
+    /// Puts suggestion `index` in the input; a directory keeps listing its content.
+    fn accept_export_item(&mut self, index: usize) {
+        let Some(export) = &mut self.export else {
+            return;
+        };
+        let Some(item) = export.items.get(index) else {
+            return;
+        };
+        export.input = single_line(&item.text.clone());
+        export.refresh();
+    }
+
+    fn save_export(&mut self) {
+        let Some(export) = &mut self.export else {
+            return;
+        };
+        let path = export::resolve(&export.text(), &export.default_name);
+        if path.exists() && !export.overwrite {
+            export.overwrite = true;
+            export.error = Some("the file exists; Enter again overwrites it".into());
+            return;
+        }
+        match std::fs::write(&path, &export.bytes) {
+            Ok(()) => {
+                let message = format!("saved {} bytes to {}", export.bytes.len(), path.display());
+                self.export = None;
+                self.log.push(Level::Info, message.clone());
+                self.notice = Some(message);
+            }
+            Err(e) => export.error = Some(format!("{}: {e}", path.display())),
+        }
+    }
+
     /// The rows of the keybindings menu for the current mode.
     pub fn commands(&self) -> Vec<&'static Command> {
         commands_for(self.kind)
@@ -2509,6 +2936,19 @@ impl App {
     fn suggestion_key(&mut self, code: KeyCode) -> bool {
         let count = self.suggestions.items.len();
         match code {
+            // the variable menu wraps around
+            KeyCode::Down | KeyCode::Up if self.suggestions.target == SuggestTarget::Var => {
+                let at = self.suggestions.sel.unwrap_or(0);
+                self.suggestions.sel = Some(if code == KeyCode::Down {
+                    (at + 1) % count
+                } else {
+                    (at + count - 1) % count
+                });
+            }
+            KeyCode::Esc if self.suggestions.target == SuggestTarget::Var => {
+                self.suggestions.items.clear();
+                self.suggestions.sel = None;
+            }
             KeyCode::Down => {
                 self.suggestions.sel =
                     Some(self.suggestions.sel.map_or(0, |i| (i + 1).min(count - 1)));
@@ -2536,6 +2976,13 @@ impl App {
         };
         let text = suggestion.text.clone();
         match self.suggestions.target {
+            SuggestTarget::Var => {
+                let prefix = self.var_prefix().map_or(0, |p| p.chars().count());
+                for _ in 0..prefix {
+                    self.body.delete_char();
+                }
+                self.body.insert_str(&text[1..]);
+            }
             SuggestTarget::Schema => self.schema_path = single_line(&text),
             SuggestTarget::Body => match self.body_kind {
                 BodyKind::Multipart => self.multipart.set_value(&text),
@@ -2564,6 +3011,57 @@ impl App {
         (text.starts_with('@') && !text.starts_with("@@")).then_some(text)
     }
 
+    /// The text body edited as text, where `$name` variables can be typed.
+    fn text_body_focused(&self) -> bool {
+        self.focus == Focus::Body
+            && self.request_tab == RequestTab::Body
+            && (self.kind != Kind::Http
+                || matches!(self.body_kind, BodyKind::Text | BodyKind::JsonRaw))
+    }
+
+    /// The identifier typed after a `$` right before the cursor of the text body.
+    fn var_prefix(&self) -> Option<String> {
+        if !self.text_body_focused() {
+            return None;
+        }
+        let cursor = self.body.cursor();
+        let (row, col) = (cursor.0, cursor.1);
+        let before: Vec<char> = self.body.lines().get(row)?.chars().take(col).collect();
+        let start = before
+            .iter()
+            .rposition(|c| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .map_or(0, |i| i + 1);
+        let prefix: String = before[start..].iter().collect();
+        start.checked_sub(1).filter(|i| before[*i] == '$')?;
+        (prefix.is_empty() || !prefix.starts_with(|c: char| c.is_ascii_digit())).then_some(prefix)
+    }
+
+    /// Characters typed after the `$` before the cursor; see [`var_prefix`](Self::var_prefix).
+    pub fn var_prefix_len(&self) -> Option<usize> {
+        self.var_prefix().map(|p| p.chars().count())
+    }
+
+    /// The variables a body can use, with what to show beside each: captured ones with
+    /// their value, then declared captures that have none yet.
+    fn var_names(&self) -> Vec<(String, String)> {
+        let mut names: Vec<(String, String)> = self
+            .vars
+            .iter()
+            .map(|(n, v)| {
+                (
+                    n.to_owned(),
+                    format!("= {}", v.lines().next().unwrap_or("")),
+                )
+            })
+            .collect();
+        for (name, expr) in self.captures.pairs(false).unwrap_or_default() {
+            if vars::valid_name(&name) && !names.iter().any(|(n, _)| *n == name) {
+                names.push((name, format!("capture {}", expr.trim())));
+            }
+        }
+        names
+    }
+
     /// Recomputes the suggestions when the input they complete changed; they only exist
     /// while that input has focus: the gRPC schema file, or an `@file` of the body.
     fn refresh_suggestions(&mut self) {
@@ -2573,10 +3071,21 @@ impl App {
             && self.focus == Focus::Schema
             && free;
         let body = if free { self.body_file_input() } else { None };
-        let (target, text) = match (schema, body) {
-            (true, _) => (SuggestTarget::Schema, self.schema_path_text()),
-            (false, Some(text)) => (SuggestTarget::Body, text),
-            (false, None) => {
+        let var = if free && !schema && body.is_none() {
+            self.var_prefix()
+        } else {
+            None
+        };
+        let (target, text) = match (schema, body, var) {
+            (true, _, _) => (SuggestTarget::Schema, self.schema_path_text()),
+            (false, Some(text), _) => (SuggestTarget::Body, text),
+            // keyed by position too, so Esc keeps the list closed until the cursor moves
+            (false, None, Some(prefix)) => {
+                let cursor = self.body.cursor();
+                let (row, col) = (cursor.0, cursor.1);
+                (SuggestTarget::Var, format!("{row}:{col}:${prefix}"))
+            }
+            (false, None, None) => {
                 self.suggestions = Suggestions::default();
                 self.suggested_for = None;
                 return;
@@ -2587,25 +3096,51 @@ impl App {
             return;
         }
         let mut items = match target {
+            SuggestTarget::Var => {
+                let prefix = self.var_prefix().unwrap_or_default();
+                let mut found: Vec<_> = self
+                    .var_names()
+                    .into_iter()
+                    .filter_map(|(name, detail)| {
+                        let (rank, matched) = complete::fuzzy(&prefix, &name)?;
+                        // `matched` counts the name; the `$` shifts it by one
+                        let matched = matched.into_iter().map(|i| i + 1).collect();
+                        Some((
+                            rank,
+                            Suggestion {
+                                text: format!("${name}"),
+                                detail,
+                                matched,
+                                ..Suggestion::default()
+                            },
+                        ))
+                    })
+                    .collect();
+                found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.text.cmp(&b.1.text)));
+                found.into_iter().map(|(_, s)| s).collect()
+            }
             SuggestTarget::Schema => complete::complete(&text),
             SuggestTarget::Body => complete::complete_files(&text[1..])
                 .into_iter()
                 .map(|s| Suggestion {
                     text: format!("@{}", s.text),
                     dir: s.dir,
+                    ..Suggestion::default()
                 })
                 .collect(),
         };
-        // the input already is that file: nothing left to suggest
-        if items.len() == 1 && items[0].text == text {
+        // the input already is that file or variable: nothing left to suggest
+        let typed = match target {
+            SuggestTarget::Var => text.splitn(3, ':').nth(2).unwrap_or_default(),
+            _ => text.as_str(),
+        };
+        if items.len() == 1 && items[0].text == typed {
             items.clear();
         }
         self.suggested_for = Some(text);
-        self.suggestions = Suggestions {
-            target,
-            items,
-            sel: None,
-        };
+        // like an editor's menu, the first match is already highlighted
+        let sel = (target == SuggestTarget::Var && !items.is_empty()).then_some(0);
+        self.suggestions = Suggestions { target, items, sel };
     }
 
     fn schema_input(&mut self, key: KeyEvent) {
@@ -3075,6 +3610,10 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Enter => self.activate(),
             KeyCode::Backspace if self.tab == Tab::Projects => self.delete_selected(),
+            KeyCode::Char('/') if matches!(self.tab, Tab::Projects | Tab::History) => {
+                let text = single_line(self.search_text());
+                *self.search_input_mut() = Some(text);
+            }
             KeyCode::Char('m') if self.tab == Tab::Projects => {
                 self.set_center_tab(CenterTab::Metadata);
             }
@@ -3165,7 +3704,7 @@ impl App {
     fn handle_mouse_event(&mut self, event: MouseEvent, screen: Rect) {
         let areas = ui::areas_with(screen, self.view().request.kind, self.center_tab());
         let at = Position::new(event.column, event.row);
-        if self.confirm.is_some() {
+        if self.confirm.is_some() || self.export.is_some() {
             return;
         }
         if self.help.is_some() {
@@ -3178,8 +3717,12 @@ impl App {
             return self.modal_mouse(event, screen);
         }
         if self.suggestions_open() {
-            let anchor = ui::suggestions_anchor(self, areas.schema, areas.body);
-            let popup = ui::suggestions_area(anchor, self.suggestions.items.len());
+            let popup = if self.suggestions.target == SuggestTarget::Var {
+                ui::var_menu_area(self, areas.body, screen)
+            } else {
+                let anchor = ui::suggestions_anchor(self, areas.schema, areas.body);
+                ui::suggestions_area(anchor, self.suggestions.items.len())
+            };
             if let (MouseEventKind::Down(MouseButton::Left), true) =
                 (event.kind, popup.contains(at))
             {
@@ -3208,6 +3751,8 @@ impl App {
             }
             MouseEventKind::ScrollDown => self.wheel(at, &areas, 1),
             MouseEventKind::ScrollUp => self.wheel(at, &areas, -1),
+            MouseEventKind::ScrollRight => self.wheel_sideways(at, &areas, 1),
+            MouseEventKind::ScrollLeft => self.wheel_sideways(at, &areas, -1),
             _ => {}
         }
     }
@@ -3568,7 +4113,7 @@ impl App {
         if self.tab == Tab::History
             && matches!(
                 self.history_rows().get(item),
-                Some(HistoryRow::Day { .. } | HistoryRow::Host { .. })
+                Some(HistoryRow::Day { .. } | HistoryRow::Host { .. } | HistoryRow::Path { .. })
             )
         {
             // One click opens or closes a day or host group.
@@ -3619,6 +4164,26 @@ impl App {
             self.move_selection(direction as isize);
         } else if areas.response_body.contains(at) {
             self.scroll = self.scroll.saturating_add_signed(direction * 3);
+        } else if areas.body.contains(at) && self.text_body_shown() {
+            let mut scroll = self.body_scroll.get();
+            scroll.by_rows(direction as isize * 3, self.body.lines().len());
+            self.body_scroll.set(scroll);
+        }
+    }
+
+    /// Whether the request box shows the body as a text editor.
+    fn text_body_shown(&self) -> bool {
+        self.request_tab == RequestTab::Body
+            && (self.kind != Kind::Http
+                || matches!(self.body_kind, BodyKind::Text | BodyKind::JsonRaw))
+    }
+
+    /// Horizontal wheel over the text body.
+    fn wheel_sideways(&mut self, at: Position, areas: &ui::Areas, direction: isize) {
+        if areas.body.contains(at) && self.text_body_shown() {
+            let mut scroll = self.body_scroll.get();
+            scroll.by_cols(direction * 6);
+            self.body_scroll.set(scroll);
         }
     }
 
@@ -4388,6 +4953,11 @@ fn open_in_browser(url: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+/// The key of a path group of a host group in [`App::history_closed`].
+fn history_path_key(day: &str, host: &str, dir: &str) -> String {
+    format!("{day} {host} {dir}")
 }
 
 /// The key of a host group of a day in [`App::history_closed`]; a day's own key is the
