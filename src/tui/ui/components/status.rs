@@ -8,7 +8,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::client::{BodyKind, Kind};
 
-use crate::tui::app::{App, Focus};
+use crate::tui::app::{App, Focus, Tab};
 
 use super::super::layout::*;
 
@@ -60,6 +60,15 @@ fn focus_hint(app: &App) -> Option<&'static str> {
             "Ctrl+D remove row | Ctrl+F freeze | Ctrl+N clear rows | Tab next box | ? keys"
         }
         Focus::Response => "Enter open in reader | Ctrl+S send | Tab next box | ? keys",
+        Focus::List if app.search_input().is_some() => {
+            "type to filter | Up/Down move | Enter keep filter | Esc clear | ? keys"
+        }
+        Focus::List if app.tab == Tab::Projects => {
+            "/ search | j/k move | Enter open or load | h/l fold | Backspace delete | ? keys"
+        }
+        Focus::List if app.tab == Tab::History => {
+            "/ search | j/k move | Enter load or fold | Tab next box | ? keys"
+        }
         Focus::Logs => "Enter open log | Ctrl+V variables | Tab next box | ? keys",
         _ => return None,
     })

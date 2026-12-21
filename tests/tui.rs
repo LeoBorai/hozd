@@ -328,6 +328,80 @@ async fn slash_filters_projects_by_request_name() {
     assert_eq!(h.app.project_rows().len(), 2);
 }
 
+#[tokio::test]
+async fn history_groups_requests_by_path_and_lists_last_segments() {
+    use hozd::client::Kind;
+    use hozd::history::Summary;
+    use hozd::tui::{HistoryRow, Msg};
+
+    let mut h = harness().await;
+    let sum = |id: i64, url: &str, status: u16| Summary {
+        id,
+        kind: Kind::Http,
+        method: "GET".into(),
+        url: url.into(),
+        status: Some(status),
+        day: "2026-01-01".into(),
+    };
+    h.app.update(Msg::History(vec![
+        sum(4, "http://h/goo/foo", 200),
+        sum(3, "http://h/goo/bar?x=1", 404),
+        sum(2, "http://h/other/one", 200),
+        sum(1, "http://h/a/b/c/d", 200),
+    ]));
+    h.app.set_tab(Tab::History);
+    let rows = h.app.history_rows();
+    let groups: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            HistoryRow::Path { dir, .. } => Some(dir.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups, ["/goo"], "{rows:?}");
+    let out = text(&render(&h.app, 200, 30));
+    assert!(
+        out.contains("/goo") && out.contains("bar?x=1") && out.contains("/other/one"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn slash_filters_history_and_the_help_hints_it() {
+    use hozd::client::Kind;
+    use hozd::history::Summary;
+
+    let mut h = harness().await;
+    let sum = |id: i64, url: &str, status: u16| Summary {
+        id,
+        kind: Kind::Http,
+        method: "GET".into(),
+        url: url.into(),
+        status: Some(status),
+        day: "2026-01-01".into(),
+    };
+    h.app.update(Msg::History(vec![
+        sum(2, "http://h/users/7", 200),
+        sum(1, "http://h/orders/9", 404),
+    ]));
+    h.app.set_tab(Tab::History);
+    h.app.focus = Focus::List;
+    assert!(text(&render(&h.app, 140, 30)).contains("/ search"));
+
+    h.app.handle_key(key(KeyCode::Char('/')));
+    type_text(&mut h.app, "orders");
+    let entries = |app: &App| {
+        app.history_rows()
+            .iter()
+            .filter(|r| matches!(r, hozd::tui::HistoryRow::Entry(_)))
+            .count()
+    };
+    assert_eq!(entries(&h.app), 1);
+    h.app.handle_key(key(KeyCode::Enter));
+    h.app.handle_key(key(KeyCode::Esc));
+    assert_eq!(entries(&h.app), 2);
+}
+
 // ---- editor ------------------------------------------------------------
 
 #[tokio::test]

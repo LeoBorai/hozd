@@ -99,7 +99,16 @@ pub enum HistoryRow {
         host: String,
         open: bool,
     },
-    /// A request, as an index into [`App::history`].
+    /// Requests of one host that share a path up to the last segment (`/api/users` for
+    /// `/api/users/1` and `/api/users/2`), inside a host group.
+    Path {
+        day: String,
+        host: String,
+        dir: String,
+        open: bool,
+    },
+    /// A request, as an index into [`App::history`]. Under a [`Path`](Self::Path) row it
+    /// shows only the last path segment.
     Entry(usize),
 }
 
@@ -467,6 +476,9 @@ pub struct App {
     pub filter: String,
     /// The filter being typed, `None` once Enter or Esc closed the input.
     pub filter_input: Option<TextArea<'static>>,
+    /// Same for the History list: matched against the method, URL and status.
+    pub history_filter: String,
+    pub history_filter_input: Option<TextArea<'static>>,
     /// The project request the editor is bound to: its edits are copied into the project
     /// as they are made, and saved when the request is sent or the editor loses focus.
     bound: Option<String>,
@@ -657,6 +669,8 @@ impl App {
             projects_sel: 0,
             filter: String::new(),
             filter_input: None,
+            history_filter: String::new(),
+            history_filter_input: None,
             project_ctx: None,
             confirm: None,
             bound: None,
@@ -1250,7 +1264,7 @@ impl App {
     pub fn selected_summary(&self) -> Option<&Summary> {
         match self.history_rows().get(self.history_sel)? {
             HistoryRow::Entry(i) => self.history.get(*i),
-            HistoryRow::Day { .. } | HistoryRow::Host { .. } => None,
+            HistoryRow::Day { .. } | HistoryRow::Host { .. } | HistoryRow::Path { .. } => None,
         }
     }
 
@@ -1261,7 +1275,19 @@ impl App {
         // `history` is newest first
         type Hosts<'a> = Vec<(&'a str, Vec<usize>)>;
         let mut days: Vec<(&str, Hosts)> = Vec::new();
-        for (i, s) in self.history.iter().enumerate() {
+        let q = self.history_filter.trim().to_lowercase();
+        let wanted = |s: &Summary| {
+            q.is_empty()
+                || format!(
+                    "{} {} {}",
+                    s.method,
+                    s.url,
+                    s.status.map_or(String::new(), |c| c.to_string())
+                )
+                .to_lowercase()
+                .contains(&q)
+        };
+        for (i, s) in self.history.iter().enumerate().filter(|(_, s)| wanted(s)) {
             let at = match days.iter().position(|(d, _)| *d == s.day) {
                 Some(at) => at,
                 None => {
@@ -1277,7 +1303,8 @@ impl App {
         }
         let mut out = Vec::new();
         for (day, hosts) in days {
-            let day_open = !self.history_closed.contains(day);
+            // a filter opens every group, to show what matched
+            let day_open = !q.is_empty() || !self.history_closed.contains(day);
             out.push(HistoryRow::Day {
                 day: day.to_owned(),
                 open: day_open,
@@ -1286,18 +1313,64 @@ impl App {
                 continue;
             }
             for (host, items) in hosts {
-                let open = !self.history_closed.contains(&history_group_key(day, host));
+                let open =
+                    !q.is_empty() || !self.history_closed.contains(&history_group_key(day, host));
                 out.push(HistoryRow::Host {
                     day: day.to_owned(),
                     host: host.to_owned(),
                     open,
                 });
                 if open {
-                    out.extend(items.into_iter().map(HistoryRow::Entry));
+                    self.push_host_entries(&mut out, day, host, items);
                 }
             }
         }
         out
+    }
+
+    /// The entries of one host: requests sharing the path before their last segment are
+    /// grouped under a [`HistoryRow::Path`] row, the others stand alone.
+    fn push_host_entries(
+        &self,
+        out: &mut Vec<HistoryRow>,
+        day: &str,
+        host: &str,
+        items: Vec<usize>,
+    ) {
+        let dir_of = |i: usize| self.history[i].path_dir().map(str::to_owned);
+        let mut done: Vec<String> = Vec::new();
+        for &i in &items {
+            let Some(dir) = dir_of(i) else {
+                out.push(HistoryRow::Entry(i));
+                continue;
+            };
+            let members: Vec<usize> = items
+                .iter()
+                .copied()
+                .filter(|&j| dir_of(j).as_deref() == Some(dir.as_str()))
+                .collect();
+            if members.len() < 2 {
+                out.push(HistoryRow::Entry(i));
+                continue;
+            }
+            if done.contains(&dir) {
+                continue;
+            }
+            done.push(dir.clone());
+            let open = !self.history_filter.trim().is_empty()
+                || !self
+                    .history_closed
+                    .contains(&history_path_key(day, host, &dir));
+            out.push(HistoryRow::Path {
+                day: day.to_owned(),
+                host: host.to_owned(),
+                dir,
+                open,
+            });
+            if open {
+                out.extend(members.into_iter().map(HistoryRow::Entry));
+            }
+        }
     }
 
     /// Opens or closes the day or host group on History row `row`.
@@ -1305,6 +1378,7 @@ impl App {
         let key = match self.history_rows().into_iter().nth(row) {
             Some(HistoryRow::Day { day, .. }) => day,
             Some(HistoryRow::Host { day, host, .. }) => history_group_key(&day, &host),
+            Some(HistoryRow::Path { day, host, dir, .. }) => history_path_key(&day, &host, &dir),
             _ => return,
         };
         if !self.history_closed.remove(&key) {
@@ -1678,18 +1752,44 @@ impl App {
     }
 
     /// Keys typed while a new project, directory or request name is being entered.
-    /// Keys typed in the Projects filter: text edits it, Enter keeps it and leaves the
-    /// input, Esc clears it, Up and Down move over the matches.
+    /// The filter of the list on show: Projects or History.
+    pub fn search_text(&self) -> &str {
+        if self.tab == Tab::History {
+            &self.history_filter
+        } else {
+            &self.filter
+        }
+    }
+
+    /// The filter being typed on the list on show.
+    pub fn search_input(&self) -> Option<&TextArea<'static>> {
+        if self.tab == Tab::History {
+            self.history_filter_input.as_ref()
+        } else {
+            self.filter_input.as_ref()
+        }
+    }
+
+    fn search_input_mut(&mut self) -> &mut Option<TextArea<'static>> {
+        if self.tab == Tab::History {
+            &mut self.history_filter_input
+        } else {
+            &mut self.filter_input
+        }
+    }
+
+    /// Keys typed in a list filter: text edits it, Enter keeps it and leaves the input,
+    /// Esc clears it, Up and Down move over the matches.
     fn filter_key(&mut self, key: KeyEvent) {
-        let Some(input) = &mut self.filter_input else {
+        let Some(input) = self.search_input_mut() else {
             return;
         };
         match key.code {
             KeyCode::Esc => {
-                self.filter_input = None;
+                *self.search_input_mut() = None;
                 self.set_filter(String::new());
             }
-            KeyCode::Enter => self.filter_input = None,
+            KeyCode::Enter => *self.search_input_mut() = None,
             KeyCode::Down => self.move_selection(1),
             KeyCode::Up => self.move_selection(-1),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1705,7 +1805,19 @@ impl App {
 
     /// Applies a new filter and puts the selection on the first match.
     fn set_filter(&mut self, text: String) {
-        if text == self.filter {
+        if text == self.search_text() {
+            return;
+        }
+        if self.tab == Tab::History {
+            self.history_filter = text;
+            self.history_sel = self
+                .history_rows()
+                .iter()
+                .position(|r| matches!(r, HistoryRow::Entry(_)))
+                .unwrap_or(0);
+            self.last_click = None;
+            self.scroll = 0;
+            self.request_preview();
             return;
         }
         self.filter = text;
@@ -1998,6 +2110,11 @@ impl App {
         }
     }
 
+    /// Whether the History list may be scrolling a long line, which needs the ticks.
+    pub fn marquee_running(&self) -> bool {
+        self.tab == Tab::History && self.focus == Focus::List && !self.history.is_empty()
+    }
+
     /// Advances the loader animation.
     pub fn tick(&mut self) {
         self.frame = self.frame.wrapping_add(1);
@@ -2185,11 +2302,11 @@ impl App {
         if self.naming.is_some() && self.focus == Focus::List {
             return self.naming_key(key);
         }
-        if self.focus == Focus::List && self.tab == Tab::Projects {
-            if self.filter_input.is_some() {
+        if self.focus == Focus::List && matches!(self.tab, Tab::Projects | Tab::History) {
+            if self.search_input().is_some() {
                 return self.filter_key(key);
             }
-            if key.code == KeyCode::Esc && !self.filter.is_empty() {
+            if key.code == KeyCode::Esc && !self.search_text().is_empty() {
                 return self.set_filter(String::new());
             }
         }
@@ -3309,8 +3426,9 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Enter => self.activate(),
             KeyCode::Backspace if self.tab == Tab::Projects => self.delete_selected(),
-            KeyCode::Char('/') if self.tab == Tab::Projects => {
-                self.filter_input = Some(single_line(&self.filter));
+            KeyCode::Char('/') if matches!(self.tab, Tab::Projects | Tab::History) => {
+                let text = single_line(self.search_text());
+                *self.search_input_mut() = Some(text);
             }
             KeyCode::Char('m') if self.tab == Tab::Projects => {
                 self.set_center_tab(CenterTab::Metadata);
@@ -3811,7 +3929,7 @@ impl App {
         if self.tab == Tab::History
             && matches!(
                 self.history_rows().get(item),
-                Some(HistoryRow::Day { .. } | HistoryRow::Host { .. })
+                Some(HistoryRow::Day { .. } | HistoryRow::Host { .. } | HistoryRow::Path { .. })
             )
         {
             // One click opens or closes a day or host group.
@@ -4651,6 +4769,11 @@ fn open_in_browser(url: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+/// The key of a path group of a host group in [`App::history_closed`].
+fn history_path_key(day: &str, host: &str, dir: &str) -> String {
+    format!("{day} {host} {dir}")
 }
 
 /// The key of a host group of a day in [`App::history_closed`]; a day's own key is the

@@ -84,7 +84,7 @@ pub async fn run(mut app: App, mut rx: UnboundedReceiver<Msg>) -> std::io::Resul
                 }
             }
             Some(msg) = rx.recv() => app.update(msg),
-            _ = ticker.tick(), if app.sending => app.tick(),
+            _ = ticker.tick(), if app.sending || app.marquee_running() => app.tick(),
             else => break,
         }
     }
