@@ -397,9 +397,39 @@ async fn slash_filters_history_and_the_help_hints_it() {
             .count()
     };
     assert_eq!(entries(&h.app), 1);
+    assert!(text(&render(&h.app, 140, 30)).contains("/ orders"));
     h.app.handle_key(key(KeyCode::Enter));
     h.app.handle_key(key(KeyCode::Esc));
     assert_eq!(entries(&h.app), 2);
+}
+
+#[tokio::test]
+async fn ctrl_e_in_the_response_saves_it_to_a_file() {
+    let mut h = harness().await;
+    h.app.update(Msg::Sent(Outcome::Response(ok_response())));
+    h.app.focus = Focus::Response;
+    h.app.handle_key(ctrl('e'));
+    let export = h.app.export.as_ref().expect("the export prompt opens");
+    let name = export.input.lines().join("");
+    assert!(name.ends_with(&format!(".{}", export.ext)), "{name}");
+    assert!(text(&render(&h.app, 120, 30)).contains("Export response"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out.txt");
+    h.app.handle_key(ctrl('a'));
+    type_text(&mut h.app, target.to_str().unwrap());
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(h.app.export.is_none(), "{:?}", h.app.notice);
+    assert!(target.exists());
+
+    // an existing file is only replaced by a second Enter
+    h.app.handle_key(ctrl('e'));
+    h.app.handle_key(ctrl('a'));
+    type_text(&mut h.app, target.to_str().unwrap());
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(h.app.export.as_ref().is_some_and(|e| e.error.is_some()));
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(h.app.export.is_none());
 }
 
 // ---- editor ------------------------------------------------------------

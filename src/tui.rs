@@ -16,6 +16,7 @@ pub use terminal::{RestoreGuard, osc52};
 pub mod auth;
 pub mod commands;
 pub mod complete;
+pub mod export;
 pub mod headers;
 pub mod json_editor;
 pub mod log;

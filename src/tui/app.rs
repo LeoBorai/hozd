@@ -29,6 +29,7 @@ use crate::vars::{self, Vars};
 use super::auth::{self, AuthEditor, Scheme};
 use super::commands::{Action, Command, commands_for};
 use super::complete::{self, Suggestion};
+use super::export;
 use super::headers::{Col, HeaderEditor};
 use super::json_editor::{JsonCol, JsonEditor};
 use super::log::{Level, Log};
@@ -110,6 +111,59 @@ pub enum HistoryRow {
     /// A request, as an index into [`App::history`]. Under a [`Path`](Self::Path) row it
     /// shows only the last path segment.
     Entry(usize),
+}
+
+/// The prompt that saves the response shown to a file.
+pub struct Export {
+    /// The path being typed; a leading `@` opens the file helper, `~` is the home directory.
+    pub input: TextArea<'static>,
+    /// What gets written.
+    bytes: Vec<u8>,
+    /// The `Content-Type` of the response, when it had one.
+    pub content_type: Option<String>,
+    /// The extension the content type suggests.
+    pub ext: &'static str,
+    /// The name used when the input is empty or a directory.
+    default_name: String,
+    /// The files and directories that continue what is typed.
+    pub items: Vec<Suggestion>,
+    pub sel: Option<usize>,
+    /// Why the last save failed, or that the file exists.
+    pub error: Option<String>,
+    /// The file exists and the next Enter overwrites it.
+    overwrite: bool,
+}
+
+impl Export {
+    fn text(&self) -> String {
+        self.input.lines().join("")
+    }
+
+    /// Recomputes the suggestions for the text typed.
+    fn refresh(&mut self) {
+        let text = self.text();
+        self.error = None;
+        self.overwrite = false;
+        self.sel = None;
+        // files are only listed once a path is being typed: `@`, `~`, `/` or `.`
+        let (mark, typed) = match text.strip_prefix('@') {
+            Some(rest) => ("@", rest),
+            None => ("", text.as_str()),
+        };
+        let browsing = !mark.is_empty() || typed.starts_with(['~', '/', '.']);
+        self.items = if browsing {
+            complete::complete_files(typed)
+                .into_iter()
+                .map(|s| Suggestion {
+                    text: format!("{mark}{}", s.text),
+                    dir: s.dir,
+                    ..Suggestion::default()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
 }
 
 /// What a name typed on a create row of the Projects list will create.
@@ -488,6 +542,8 @@ pub struct App {
     bound_dirty: bool,
     /// The deletion waiting for an answer.
     pub confirm: Option<Confirm>,
+    /// The prompt for the file the response is saved to.
+    pub export: Option<Export>,
     /// Id of the project whose context is open in the Projects list.
     pub project_ctx: Option<String>,
     /// The name being typed for a new project, while the Projects list asks for one.
@@ -673,6 +729,7 @@ impl App {
             history_filter_input: None,
             project_ctx: None,
             confirm: None,
+            export: None,
             bound: None,
             bound_last: None,
             bound_dirty: false,
@@ -2299,6 +2356,9 @@ impl App {
         if self.confirm.is_some() {
             return self.confirm_key(key.code, ctrl);
         }
+        if self.export.is_some() {
+            return self.export_key(key);
+        }
         if self.naming.is_some() && self.focus == Focus::List {
             return self.naming_key(key);
         }
@@ -2412,6 +2472,10 @@ impl App {
                 return;
             }
             (KeyCode::Char('x'), true) => Some(Action::Cancel),
+            // in the response box Ctrl+E saves the response to a file
+            (KeyCode::Char('e'), true) if self.focus == Focus::Response => {
+                return self.open_export();
+            }
             (KeyCode::Char('e'), true) => Some(Action::OpenLog),
             (KeyCode::Char('v'), true) => Some(Action::ToggleVariablesPanel),
             (KeyCode::Char('b'), true) => Some(Action::ToggleVars),
@@ -2710,6 +2774,126 @@ impl App {
             Action::NextPanel => self.cycle_panel(1),
             Action::PrevPanel => self.cycle_panel(-1),
             Action::BackToList => self.set_focus(Focus::List),
+        }
+    }
+
+    /// Opens the prompt that saves the response shown in the right panel to a file.
+    pub fn open_export(&mut self) {
+        let view = self.view();
+        let url = view.request.url.clone();
+        let (bytes, content_type, text) = match view.outcome {
+            Some(Outcome::Response(r)) => (
+                r.image
+                    .as_ref()
+                    .map_or_else(|| r.body.clone().into_bytes(), |i| i.to_vec()),
+                r.content_type().map(str::to_owned),
+                r.body.clone(),
+            ),
+            Some(Outcome::Grpc(g)) => {
+                let t = g.body_text();
+                (
+                    t.clone().into_bytes(),
+                    Some("application/json".to_owned()),
+                    t,
+                )
+            }
+            Some(Outcome::Ws(w)) => {
+                let t = w.body_text();
+                (t.clone().into_bytes(), None, t)
+            }
+            Some(Outcome::Kafka(k)) => {
+                let t = k.body_text();
+                (t.clone().into_bytes(), None, t)
+            }
+            Some(Outcome::Error(_)) | None => {
+                self.notice = Some("no response to export".into());
+                return;
+            }
+        };
+        if bytes.is_empty() {
+            self.notice = Some("the response body is empty".into());
+            return;
+        }
+        let ext = export::extension(content_type.as_deref(), &text);
+        let default_name = export::default_name(&jiff::Zoned::now(), &url, ext);
+        self.export = Some(Export {
+            input: single_line(&default_name),
+            bytes,
+            content_type,
+            ext,
+            default_name,
+            items: Vec::new(),
+            sel: None,
+            error: None,
+            overwrite: false,
+        });
+    }
+
+    fn export_key(&mut self, key: KeyEvent) {
+        let Some(export) = &mut self.export else {
+            return;
+        };
+        let count = export.items.len();
+        match key.code {
+            KeyCode::Esc => self.export = None,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.should_quit = true;
+            }
+            KeyCode::Down if count > 0 => {
+                export.sel = Some(export.sel.map_or(0, |i| (i + 1).min(count - 1)));
+            }
+            KeyCode::Up if count > 0 => {
+                export.sel = match export.sel {
+                    None | Some(0) => None,
+                    Some(i) => Some(i - 1),
+                };
+            }
+            KeyCode::Tab if count > 0 => {
+                let at = export.sel.unwrap_or(0);
+                self.accept_export_item(at);
+            }
+            KeyCode::Enter if export.sel.is_some() => {
+                let at = export.sel.unwrap_or(0);
+                self.accept_export_item(at);
+            }
+            KeyCode::Enter => self.save_export(),
+            _ => {
+                crate::tui::headers::edit(&mut export.input, key);
+                export.refresh();
+            }
+        }
+    }
+
+    /// Puts suggestion `index` in the input; a directory keeps listing its content.
+    fn accept_export_item(&mut self, index: usize) {
+        let Some(export) = &mut self.export else {
+            return;
+        };
+        let Some(item) = export.items.get(index) else {
+            return;
+        };
+        export.input = single_line(&item.text.clone());
+        export.refresh();
+    }
+
+    fn save_export(&mut self) {
+        let Some(export) = &mut self.export else {
+            return;
+        };
+        let path = export::resolve(&export.text(), &export.default_name);
+        if path.exists() && !export.overwrite {
+            export.overwrite = true;
+            export.error = Some("the file exists; Enter again overwrites it".into());
+            return;
+        }
+        match std::fs::write(&path, &export.bytes) {
+            Ok(()) => {
+                let message = format!("saved {} bytes to {}", export.bytes.len(), path.display());
+                self.export = None;
+                self.log.push(Level::Info, message.clone());
+                self.notice = Some(message);
+            }
+            Err(e) => export.error = Some(format!("{}: {e}", path.display())),
         }
     }
 
@@ -3520,7 +3704,7 @@ impl App {
     fn handle_mouse_event(&mut self, event: MouseEvent, screen: Rect) {
         let areas = ui::areas_with(screen, self.view().request.kind, self.center_tab());
         let at = Position::new(event.column, event.row);
-        if self.confirm.is_some() {
+        if self.confirm.is_some() || self.export.is_some() {
             return;
         }
         if self.help.is_some() {

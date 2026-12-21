@@ -59,15 +59,11 @@ fn focus_hint(app: &App) -> Option<&'static str> {
         Focus::Captures => {
             "Ctrl+D remove row | Ctrl+F freeze | Ctrl+N clear rows | Tab next box | ? keys"
         }
-        Focus::Response => "Enter open in reader | Ctrl+S send | Tab next box | ? keys",
+        Focus::Response => {
+            "Enter open in reader | Ctrl+E export | Ctrl+S send | Tab next box | ? keys"
+        }
         Focus::List if app.search_input().is_some() => {
             "type to filter | Up/Down move | Enter keep filter | Esc clear | ? keys"
-        }
-        Focus::List if app.tab == Tab::Projects => {
-            "/ search | j/k move | Enter open or load | h/l fold | Backspace delete | ? keys"
-        }
-        Focus::List if app.tab == Tab::History => {
-            "/ search | j/k move | Enter load or fold | Tab next box | ? keys"
         }
         Focus::Logs => "Enter open log | Ctrl+V variables | Tab next box | ? keys",
         _ => return None,
@@ -81,16 +77,25 @@ pub(crate) fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             app.notice.clone().unwrap_or_default(),
             Style::new().fg(Color::Green),
         ),
-        None => Line::styled(
-            focus_hint(app).unwrap_or(match app.kind {
+        None => {
+            let hint = focus_hint(app).unwrap_or(match app.kind {
                 Kind::Http => HELP_REST,
                 Kind::Grpc => HELP_GRPC,
                 Kind::Ws => HELP_WS,
                 Kind::Graphql => HELP_GRAPHQL,
                 Kind::Kafka => HELP_KAFKA,
-            }),
-            Style::new().fg(Color::DarkGray),
-        ),
+            });
+            // the Projects and History lists can be searched
+            let searchable = app.focus == Focus::List
+                && matches!(app.tab, Tab::Projects | Tab::History)
+                && app.search_input().is_none();
+            let hint = if searchable {
+                format!("/ search | {hint}")
+            } else {
+                hint.to_owned()
+            };
+            Line::styled(hint, Style::new().fg(Color::DarkGray))
+        }
     };
     // The link and the version tag stay in the bottom right corner whatever the message says.
     let (link, tag) = status_tags(area);

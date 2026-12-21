@@ -25,10 +25,10 @@ pub(crate) fn draw_requests(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::List;
     let mut outer = block(&numbered(app, Focus::List, "Requests"), focused);
     // the filter shows on the bottom border, so the rows keep their place
-    let searching =
-        app.tab == Tab::Projects && (app.filter_input.is_some() || !app.filter.is_empty());
+    let searching = matches!(app.tab, Tab::Projects | Tab::History)
+        && (app.search_input().is_some() || !app.search_text().is_empty());
     if searching {
-        let hint = if app.filter_input.is_some() {
+        let hint = if app.search_input().is_some() {
             ""
         } else {
             "  Esc clears"
