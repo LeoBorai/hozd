@@ -8,12 +8,38 @@ const SCHEMA_EXTENSIONS: [&str; 4] = ["proto", "bin", "pb", "desc"];
 /// Most suggestions kept for one input.
 const LIMIT: usize = 50;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Suggestion {
     /// The whole input once accepted: the typed directory part plus the entry, with a
     /// trailing `/` for directories.
     pub text: String,
     pub dir: bool,
+    /// Shown beside the item (variables: where it comes from and its value).
+    pub detail: String,
+    /// Character positions of `text` that matched what was typed.
+    pub matched: Vec<usize>,
+}
+
+/// Matches `typed` as a case-insensitive subsequence of `name`: the rank (prefix matches
+/// first, then tighter, then earlier) and the matched character positions.
+pub fn fuzzy(typed: &str, name: &str) -> Option<((bool, usize, usize), Vec<usize>)> {
+    let wanted: Vec<char> = typed.chars().flat_map(char::to_lowercase).collect();
+    if wanted.is_empty() {
+        return Some(((false, 0, 0), Vec::new()));
+    }
+    let mut matched = Vec::with_capacity(wanted.len());
+    let mut next = 0;
+    for (i, c) in name.chars().enumerate() {
+        if next < wanted.len() && c.to_lowercase().next() == Some(wanted[next]) {
+            matched.push(i);
+            next += 1;
+        }
+    }
+    if next < wanted.len() {
+        return None;
+    }
+    let (first, last) = (matched[0], matched[matched.len() - 1]);
+    Some(((first != 0, last - first, first), matched))
 }
 
 /// The directories and schema files that continue `typed`, directories first. `~/` is
@@ -53,11 +79,13 @@ fn complete_matching(typed: &str, wanted: impl Fn(&str) -> bool) -> Vec<Suggesti
                 return Some(Suggestion {
                     text: format!("{dir_part}{name}/"),
                     dir: true,
+                    ..Suggestion::default()
                 });
             }
             wanted(&name).then(|| Suggestion {
                 text: format!("{dir_part}{name}"),
                 dir: false,
+                ..Suggestion::default()
             })
         })
         .collect();
@@ -81,6 +109,17 @@ mod tests {
 
     fn texts(found: &[Suggestion]) -> Vec<&str> {
         found.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn fuzzy_matches_subsequences_and_ranks_prefixes_first() {
+        let (prefix_rank, m) = fuzzy("us", "user_id").unwrap();
+        assert_eq!(m, [0, 1]);
+        let (inner_rank, m) = fuzzy("id", "user_id").unwrap();
+        assert_eq!(m, [5, 6]);
+        assert!(prefix_rank < inner_rank);
+        assert!(fuzzy("xyz", "user_id").is_none());
+        assert_eq!(fuzzy("", "a").unwrap().1, Vec::<usize>::new());
     }
 
     #[test]

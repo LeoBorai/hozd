@@ -445,6 +445,8 @@ pub enum SuggestTarget {
     Schema,
     /// An `@file` of the request body.
     Body,
+    /// A `$variable` typed in a text body.
+    Var,
 }
 
 /// Image bytes and their drawable form, `None` when they do not decode.
@@ -461,6 +463,10 @@ pub struct App {
     pub open_nodes: HashSet<String>,
     /// Selected row of [`App::project_rows`].
     pub projects_sel: usize,
+    /// The request-name filter of the Projects list; empty shows everything.
+    pub filter: String,
+    /// The filter being typed, `None` once Enter or Esc closed the input.
+    pub filter_input: Option<TextArea<'static>>,
     /// The project request the editor is bound to: its edits are copied into the project
     /// as they are made, and saved when the request is sent or the editor loses focus.
     bound: Option<String>,
@@ -525,6 +531,8 @@ pub struct App {
     pub captures: HeaderEditor,
     /// The captured values, substituted for `$name` in REST bodies.
     pub vars: Vars,
+    /// How far the text body is scrolled.
+    pub body_scroll: Cell<ui::EditorScroll>,
     /// Whether `$name` in the REST body is replaced by the variable's value.
     pub vars_body: bool,
     /// Same for the REST header values.
@@ -647,6 +655,8 @@ impl App {
             projects: Vec::new(),
             open_nodes: HashSet::new(),
             projects_sel: 0,
+            filter: String::new(),
+            filter_input: None,
             project_ctx: None,
             confirm: None,
             bound: None,
@@ -681,6 +691,7 @@ impl App {
             left_tab: LeftTab::default(),
             captures: HeaderEditor::default(),
             vars: Vars::default(),
+            body_scroll: Cell::default(),
             vars_body: true,
             vars_headers: true,
             vars_params: true,
@@ -1311,14 +1322,23 @@ impl App {
     /// per project. Inside one: that project (open), then its directories (nested) and
     /// requests.
     pub fn project_rows(&self) -> Vec<ProjectRow> {
+        /// Whether a request name matches the lower-cased filter `q` (all match when empty).
+        fn hit(name: &str, q: &str) -> bool {
+            q.is_empty() || name.to_lowercase().contains(q)
+        }
+        fn dir_has_hit(d: &Directory, q: &str) -> bool {
+            d.requests.iter().any(|r| hit(&r.name, q))
+                || d.directories.iter().any(|d| dir_has_hit(d, q))
+        }
         fn request_rows(
             out: &mut Vec<ProjectRow>,
             requests: &[crate::model::Request],
             depth: usize,
             project: usize,
             parent: Option<&str>,
+            q: &str,
         ) {
-            for r in requests {
+            for r in requests.iter().filter(|r| hit(&r.name, q)) {
                 let method = r
                     .api
                     .as_rest()
@@ -1342,9 +1362,14 @@ impl App {
             depth: usize,
             project: usize,
             parent: Option<&str>,
+            q: &str,
         ) {
             for d in dirs {
-                let is_open = open.contains(&d.id);
+                // a filter opens every directory that holds a match and hides the rest
+                if !q.is_empty() && !dir_has_hit(d, q) {
+                    continue;
+                }
+                let is_open = !q.is_empty() || open.contains(&d.id);
                 out.push(ProjectRow {
                     depth,
                     id: d.id.clone(),
@@ -1355,19 +1380,40 @@ impl App {
                     parent: parent.map(str::to_owned),
                 });
                 if is_open {
-                    dir_rows(out, open, &d.directories, depth + 1, project, Some(&d.id));
-                    request_rows(out, &d.requests, depth + 1, project, Some(&d.id));
+                    dir_rows(
+                        out,
+                        open,
+                        &d.directories,
+                        depth + 1,
+                        project,
+                        Some(&d.id),
+                        q,
+                    );
+                    request_rows(out, &d.requests, depth + 1, project, Some(&d.id), q);
                 }
             }
         }
 
         let ctx = self.project_ctx_index();
+        let q = self.filter.trim().to_lowercase();
         let mut out = Vec::new();
         for (pi, p) in self.projects.iter().enumerate() {
             if ctx.is_some_and(|c| c != pi) {
                 continue;
             }
-            let is_open = ctx == Some(pi);
+            // outside a project the filter keeps the projects that hold a match
+            if ctx.is_none()
+                && !q.is_empty()
+                && !p.name.to_lowercase().contains(&q)
+                && !p.all_requests().iter().any(|r| hit(&r.name, &q))
+            {
+                continue;
+            }
+            // a filter opens the projects that hold a match, to show it
+            let is_open = ctx == Some(pi)
+                || (ctx.is_none()
+                    && !q.is_empty()
+                    && p.all_requests().iter().any(|r| hit(&r.name, &q)));
             out.push(ProjectRow {
                 depth: 0,
                 id: p.id.clone(),
@@ -1378,8 +1424,8 @@ impl App {
                 parent: None,
             });
             if is_open {
-                dir_rows(&mut out, &self.open_nodes, &p.directories, 1, pi, None);
-                request_rows(&mut out, &p.requests, 1, pi, None);
+                dir_rows(&mut out, &self.open_nodes, &p.directories, 1, pi, None, &q);
+                request_rows(&mut out, &p.requests, 1, pi, None, &q);
             }
         }
         out
@@ -1632,6 +1678,55 @@ impl App {
     }
 
     /// Keys typed while a new project, directory or request name is being entered.
+    /// Keys typed in the Projects filter: text edits it, Enter keeps it and leaves the
+    /// input, Esc clears it, Up and Down move over the matches.
+    fn filter_key(&mut self, key: KeyEvent) {
+        let Some(input) = &mut self.filter_input else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.filter_input = None;
+                self.set_filter(String::new());
+            }
+            KeyCode::Enter => self.filter_input = None,
+            KeyCode::Down => self.move_selection(1),
+            KeyCode::Up => self.move_selection(-1),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.should_quit = true;
+            }
+            _ => {
+                crate::tui::headers::edit(input, key);
+                let text = input.lines().join("");
+                self.set_filter(text);
+            }
+        }
+    }
+
+    /// Applies a new filter and puts the selection on the first match.
+    fn set_filter(&mut self, text: String) {
+        if text == self.filter {
+            return;
+        }
+        self.filter = text;
+        self.projects_sel = self
+            .panel_rows()
+            .iter()
+            .position(|r| {
+                matches!(r, PanelRow::Node(n) if matches!(n.kind, ProjectRowKind::Request { .. }))
+            })
+            .or_else(|| {
+                self.panel_rows()
+                    .iter()
+                    .position(|r| matches!(r, PanelRow::Node(_)))
+            })
+            .unwrap_or(0);
+        self.last_click = None;
+        self.scroll = 0;
+        self.note_node();
+        self.request_preview();
+    }
+
     fn naming_key(&mut self, key: KeyEvent) {
         let Some(name) = &mut self.naming else {
             return;
@@ -2090,6 +2185,14 @@ impl App {
         if self.naming.is_some() && self.focus == Focus::List {
             return self.naming_key(key);
         }
+        if self.focus == Focus::List && self.tab == Tab::Projects {
+            if self.filter_input.is_some() {
+                return self.filter_key(key);
+            }
+            if key.code == KeyCode::Esc && !self.filter.is_empty() {
+                return self.set_filter(String::new());
+            }
+        }
 
         // In the Projects list: Ctrl+Shift+R / Ctrl+Shift+D add a request / directory to
         // the open project; Backspace deletes the selected directory or request.
@@ -2179,6 +2282,18 @@ impl App {
             {
                 Some(Action::LoadSchema)
             }
+            // in a text body Ctrl+X clears it, unless a call is running to cancel
+            (KeyCode::Char('x'), true)
+                if self.focus == Focus::Body
+                    && self.text_body_shown()
+                    && !self.sending
+                    && !self.ws_open() =>
+            {
+                self.body.select_all();
+                self.body.delete_char();
+                self.notice = Some("body cleared".into());
+                return;
+            }
             (KeyCode::Char('x'), true) => Some(Action::Cancel),
             (KeyCode::Char('e'), true) => Some(Action::OpenLog),
             (KeyCode::Char('v'), true) => Some(Action::ToggleVariablesPanel),
@@ -2198,7 +2313,9 @@ impl App {
         if let Some(action) = action {
             return self.run_action(action);
         }
+        let in_text_body = self.focus == Focus::Body && self.text_body_shown();
         match key.code {
+            KeyCode::PageDown | KeyCode::PageUp if in_text_body => {}
             KeyCode::PageDown => return self.scroll = self.scroll.saturating_add(5),
             KeyCode::PageUp => return self.scroll = self.scroll.saturating_sub(5),
             _ => {}
@@ -2425,6 +2542,15 @@ impl App {
             }
             return;
         }
+        if self.text_body_shown() && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+            let page = self.body_scroll.get().page();
+            let up = key.code == KeyCode::PageUp;
+            for _ in 0..page {
+                self.body
+                    .move_cursor(if up { CursorMove::Up } else { CursorMove::Down });
+            }
+            return;
+        }
         if self.kind != Kind::Http {
             crate::tui::headers::edit(&mut self.body, key);
             return;
@@ -2509,6 +2635,19 @@ impl App {
     fn suggestion_key(&mut self, code: KeyCode) -> bool {
         let count = self.suggestions.items.len();
         match code {
+            // the variable menu wraps around
+            KeyCode::Down | KeyCode::Up if self.suggestions.target == SuggestTarget::Var => {
+                let at = self.suggestions.sel.unwrap_or(0);
+                self.suggestions.sel = Some(if code == KeyCode::Down {
+                    (at + 1) % count
+                } else {
+                    (at + count - 1) % count
+                });
+            }
+            KeyCode::Esc if self.suggestions.target == SuggestTarget::Var => {
+                self.suggestions.items.clear();
+                self.suggestions.sel = None;
+            }
             KeyCode::Down => {
                 self.suggestions.sel =
                     Some(self.suggestions.sel.map_or(0, |i| (i + 1).min(count - 1)));
@@ -2536,6 +2675,13 @@ impl App {
         };
         let text = suggestion.text.clone();
         match self.suggestions.target {
+            SuggestTarget::Var => {
+                let prefix = self.var_prefix().map_or(0, |p| p.chars().count());
+                for _ in 0..prefix {
+                    self.body.delete_char();
+                }
+                self.body.insert_str(&text[1..]);
+            }
             SuggestTarget::Schema => self.schema_path = single_line(&text),
             SuggestTarget::Body => match self.body_kind {
                 BodyKind::Multipart => self.multipart.set_value(&text),
@@ -2564,6 +2710,57 @@ impl App {
         (text.starts_with('@') && !text.starts_with("@@")).then_some(text)
     }
 
+    /// The text body edited as text, where `$name` variables can be typed.
+    fn text_body_focused(&self) -> bool {
+        self.focus == Focus::Body
+            && self.request_tab == RequestTab::Body
+            && (self.kind != Kind::Http
+                || matches!(self.body_kind, BodyKind::Text | BodyKind::JsonRaw))
+    }
+
+    /// The identifier typed after a `$` right before the cursor of the text body.
+    fn var_prefix(&self) -> Option<String> {
+        if !self.text_body_focused() {
+            return None;
+        }
+        let cursor = self.body.cursor();
+        let (row, col) = (cursor.0, cursor.1);
+        let before: Vec<char> = self.body.lines().get(row)?.chars().take(col).collect();
+        let start = before
+            .iter()
+            .rposition(|c| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .map_or(0, |i| i + 1);
+        let prefix: String = before[start..].iter().collect();
+        start.checked_sub(1).filter(|i| before[*i] == '$')?;
+        (prefix.is_empty() || !prefix.starts_with(|c: char| c.is_ascii_digit())).then_some(prefix)
+    }
+
+    /// Characters typed after the `$` before the cursor; see [`var_prefix`](Self::var_prefix).
+    pub fn var_prefix_len(&self) -> Option<usize> {
+        self.var_prefix().map(|p| p.chars().count())
+    }
+
+    /// The variables a body can use, with what to show beside each: captured ones with
+    /// their value, then declared captures that have none yet.
+    fn var_names(&self) -> Vec<(String, String)> {
+        let mut names: Vec<(String, String)> = self
+            .vars
+            .iter()
+            .map(|(n, v)| {
+                (
+                    n.to_owned(),
+                    format!("= {}", v.lines().next().unwrap_or("")),
+                )
+            })
+            .collect();
+        for (name, expr) in self.captures.pairs(false).unwrap_or_default() {
+            if vars::valid_name(&name) && !names.iter().any(|(n, _)| *n == name) {
+                names.push((name, format!("capture {}", expr.trim())));
+            }
+        }
+        names
+    }
+
     /// Recomputes the suggestions when the input they complete changed; they only exist
     /// while that input has focus: the gRPC schema file, or an `@file` of the body.
     fn refresh_suggestions(&mut self) {
@@ -2573,10 +2770,21 @@ impl App {
             && self.focus == Focus::Schema
             && free;
         let body = if free { self.body_file_input() } else { None };
-        let (target, text) = match (schema, body) {
-            (true, _) => (SuggestTarget::Schema, self.schema_path_text()),
-            (false, Some(text)) => (SuggestTarget::Body, text),
-            (false, None) => {
+        let var = if free && !schema && body.is_none() {
+            self.var_prefix()
+        } else {
+            None
+        };
+        let (target, text) = match (schema, body, var) {
+            (true, _, _) => (SuggestTarget::Schema, self.schema_path_text()),
+            (false, Some(text), _) => (SuggestTarget::Body, text),
+            // keyed by position too, so Esc keeps the list closed until the cursor moves
+            (false, None, Some(prefix)) => {
+                let cursor = self.body.cursor();
+                let (row, col) = (cursor.0, cursor.1);
+                (SuggestTarget::Var, format!("{row}:{col}:${prefix}"))
+            }
+            (false, None, None) => {
                 self.suggestions = Suggestions::default();
                 self.suggested_for = None;
                 return;
@@ -2587,25 +2795,51 @@ impl App {
             return;
         }
         let mut items = match target {
+            SuggestTarget::Var => {
+                let prefix = self.var_prefix().unwrap_or_default();
+                let mut found: Vec<_> = self
+                    .var_names()
+                    .into_iter()
+                    .filter_map(|(name, detail)| {
+                        let (rank, matched) = complete::fuzzy(&prefix, &name)?;
+                        // `matched` counts the name; the `$` shifts it by one
+                        let matched = matched.into_iter().map(|i| i + 1).collect();
+                        Some((
+                            rank,
+                            Suggestion {
+                                text: format!("${name}"),
+                                detail,
+                                matched,
+                                ..Suggestion::default()
+                            },
+                        ))
+                    })
+                    .collect();
+                found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.text.cmp(&b.1.text)));
+                found.into_iter().map(|(_, s)| s).collect()
+            }
             SuggestTarget::Schema => complete::complete(&text),
             SuggestTarget::Body => complete::complete_files(&text[1..])
                 .into_iter()
                 .map(|s| Suggestion {
                     text: format!("@{}", s.text),
                     dir: s.dir,
+                    ..Suggestion::default()
                 })
                 .collect(),
         };
-        // the input already is that file: nothing left to suggest
-        if items.len() == 1 && items[0].text == text {
+        // the input already is that file or variable: nothing left to suggest
+        let typed = match target {
+            SuggestTarget::Var => text.splitn(3, ':').nth(2).unwrap_or_default(),
+            _ => text.as_str(),
+        };
+        if items.len() == 1 && items[0].text == typed {
             items.clear();
         }
         self.suggested_for = Some(text);
-        self.suggestions = Suggestions {
-            target,
-            items,
-            sel: None,
-        };
+        // like an editor's menu, the first match is already highlighted
+        let sel = (target == SuggestTarget::Var && !items.is_empty()).then_some(0);
+        self.suggestions = Suggestions { target, items, sel };
     }
 
     fn schema_input(&mut self, key: KeyEvent) {
@@ -3075,6 +3309,9 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Enter => self.activate(),
             KeyCode::Backspace if self.tab == Tab::Projects => self.delete_selected(),
+            KeyCode::Char('/') if self.tab == Tab::Projects => {
+                self.filter_input = Some(single_line(&self.filter));
+            }
             KeyCode::Char('m') if self.tab == Tab::Projects => {
                 self.set_center_tab(CenterTab::Metadata);
             }
@@ -3178,8 +3415,12 @@ impl App {
             return self.modal_mouse(event, screen);
         }
         if self.suggestions_open() {
-            let anchor = ui::suggestions_anchor(self, areas.schema, areas.body);
-            let popup = ui::suggestions_area(anchor, self.suggestions.items.len());
+            let popup = if self.suggestions.target == SuggestTarget::Var {
+                ui::var_menu_area(self, areas.body, screen)
+            } else {
+                let anchor = ui::suggestions_anchor(self, areas.schema, areas.body);
+                ui::suggestions_area(anchor, self.suggestions.items.len())
+            };
             if let (MouseEventKind::Down(MouseButton::Left), true) =
                 (event.kind, popup.contains(at))
             {
@@ -3208,6 +3449,8 @@ impl App {
             }
             MouseEventKind::ScrollDown => self.wheel(at, &areas, 1),
             MouseEventKind::ScrollUp => self.wheel(at, &areas, -1),
+            MouseEventKind::ScrollRight => self.wheel_sideways(at, &areas, 1),
+            MouseEventKind::ScrollLeft => self.wheel_sideways(at, &areas, -1),
             _ => {}
         }
     }
@@ -3619,6 +3862,26 @@ impl App {
             self.move_selection(direction as isize);
         } else if areas.response_body.contains(at) {
             self.scroll = self.scroll.saturating_add_signed(direction * 3);
+        } else if areas.body.contains(at) && self.text_body_shown() {
+            let mut scroll = self.body_scroll.get();
+            scroll.by_rows(direction as isize * 3, self.body.lines().len());
+            self.body_scroll.set(scroll);
+        }
+    }
+
+    /// Whether the request box shows the body as a text editor.
+    fn text_body_shown(&self) -> bool {
+        self.request_tab == RequestTab::Body
+            && (self.kind != Kind::Http
+                || matches!(self.body_kind, BodyKind::Text | BodyKind::JsonRaw))
+    }
+
+    /// Horizontal wheel over the text body.
+    fn wheel_sideways(&mut self, at: Position, areas: &ui::Areas, direction: isize) {
+        if areas.body.contains(at) && self.text_body_shown() {
+            let mut scroll = self.body_scroll.get();
+            scroll.by_cols(direction * 6);
+            self.body_scroll.set(scroll);
         }
     }
 

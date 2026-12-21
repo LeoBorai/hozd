@@ -36,7 +36,7 @@ fn focus_hint(app: &App) -> Option<&'static str> {
         Focus::Body => match (app.kind, app.body_kind) {
             (Kind::Http, BodyKind::Text | BodyKind::JsonRaw)
             | (Kind::Grpc | Kind::Graphql | Kind::Ws | Kind::Kafka, _) => {
-                "Alt+C copy all | Alt+X clear | Ctrl+A select all | Ctrl+Y body type | Ctrl+S send | ? keys"
+                "Alt+C copy all | Ctrl+X clear | Ctrl+A select all | Ctrl+Y body type | Ctrl+S send | ? keys"
             }
             (Kind::Http, BodyKind::Json) => {
                 "Enter next field/row | Ctrl+R row type | Space flip bool | Alt+Right/Left nest | Ctrl+D remove | ? keys"

@@ -2,15 +2,15 @@
 
 use ratatui::Frame;
 
-use super::app::{App, CenterTab};
+use super::app::{App, CenterTab, SuggestTarget};
 
 mod components;
 mod layout;
 
 pub use components::{
-    AuthLayout, HELP_GRAPHQL, HELP_GRPC, HELP_KAFKA, HELP_REST, HELP_WS, REPO_URL, VERSION,
-    auth_layout, contribute_area, status_text_width, suggestions_anchor, suggestions_area,
-    token_index,
+    AuthLayout, EditorScroll, HELP_GRAPHQL, HELP_GRPC, HELP_KAFKA, HELP_REST, HELP_WS, REPO_URL,
+    VERSION, auth_layout, contribute_area, status_text_width, suggestions_anchor, suggestions_area,
+    token_index, var_menu_area,
 };
 pub use layout::*;
 pub(crate) use layout::{center_areas, main_area};
@@ -45,11 +45,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
             center
         };
         let areas = center_areas(center, app.kind);
-        draw_suggestions(
-            frame,
-            app,
-            suggestions_anchor(app, areas.schema, areas.body),
-        );
+        if app.suggestions.target == SuggestTarget::Var {
+            draw_var_menu(frame, app, areas.body);
+        } else {
+            draw_suggestions(
+                frame,
+                app,
+                suggestions_anchor(app, areas.schema, areas.body),
+            );
+        }
     }
     if app.picker.is_some() {
         draw_picker(frame, app, frame.area());

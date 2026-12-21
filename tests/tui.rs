@@ -295,6 +295,39 @@ async fn stored_tab_groups_templates_by_project() {
     assert!(out.contains("api/") && out.contains("Create user"), "{out}");
 }
 
+#[tokio::test]
+async fn slash_filters_projects_by_request_name() {
+    use hozd::model::{Project, Request, RestRequest};
+
+    let mut h = harness().await;
+    let mut users = Project::new("users-api");
+    users
+        .requests
+        .push(Request::rest("Create user", RestRequest::default()));
+    let mut shop = Project::new("shop-api");
+    shop.requests
+        .push(Request::rest("List orders", RestRequest::default()));
+    h.app.projects = vec![users, shop];
+    h.app.set_tab(Tab::Projects);
+    h.app.focus = Focus::List;
+    assert_eq!(h.app.project_rows().len(), 2);
+
+    h.app.handle_key(key(KeyCode::Char('/')));
+    type_text(&mut h.app, "ORDER");
+    let rows = h.app.project_rows();
+    // the matching project opens to show its request
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].name, "shop-api");
+    assert_eq!(rows[1].name, "List orders");
+    assert!(text(&render(&h.app, 120, 30)).contains("/ ORDER"));
+
+    // Enter keeps the filter, Esc clears it
+    h.app.handle_key(key(KeyCode::Enter));
+    assert_eq!(h.app.project_rows().len(), 2);
+    h.app.handle_key(key(KeyCode::Esc));
+    assert_eq!(h.app.project_rows().len(), 2);
+}
+
 // ---- editor ------------------------------------------------------------
 
 #[tokio::test]

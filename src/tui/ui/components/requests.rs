@@ -23,8 +23,33 @@ pub(crate) fn draw_left(frame: &mut Frame, app: &App, area: Rect) {
 
 pub(crate) fn draw_requests(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::List;
-    let outer = block(&numbered(app, Focus::List, "Requests"), focused);
+    let mut outer = block(&numbered(app, Focus::List, "Requests"), focused);
+    // the filter shows on the bottom border, so the rows keep their place
+    let searching =
+        app.tab == Tab::Projects && (app.filter_input.is_some() || !app.filter.is_empty());
+    if searching {
+        let hint = if app.filter_input.is_some() {
+            ""
+        } else {
+            "  Esc clears"
+        };
+        outer = outer.title_bottom(Line::from(vec![
+            Span::styled(" / ", Style::new().fg(Color::Yellow)),
+            Span::raw(app.filter.clone()),
+            Span::styled(format!("{hint} "), Style::new().fg(Color::DarkGray)),
+        ]));
+    }
     frame.render_widget(outer, area);
+    if searching
+        && focused
+        && let Some(input) = &app.filter_input
+    {
+        let x = (area.x + 3 + input.cursor().1 as u16).min(area.right().saturating_sub(2));
+        frame.set_cursor_position(ratatui::layout::Position::new(
+            x,
+            area.bottom().saturating_sub(1),
+        ));
+    }
 
     let (tabs, list) = left_areas(area);
     // The Stored tab is hidden; Projects and History are shown.

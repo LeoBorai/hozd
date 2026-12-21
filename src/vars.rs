@@ -164,7 +164,7 @@ impl Vars {
 }
 
 /// Bytes of the identifier (`[A-Za-z_][A-Za-z0-9_]*`) at the start of `s`.
-fn name_len(s: &str) -> usize {
+pub fn name_len(s: &str) -> usize {
     let mut len = 0;
     for (i, c) in s.char_indices() {
         let ok = if i == 0 {
