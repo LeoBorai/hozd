@@ -1,4 +1,5 @@
-//! The popup that asks where to save the response.
+//! The compact popup that saves the response: the name to rename, the full path it is
+//! written to, and the files the `@` helper finds.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -14,16 +15,17 @@ use super::*;
 /// Most suggestion rows shown.
 const ROWS: usize = 6;
 
-pub(crate) fn draw_export(frame: &mut Frame, export: &Export, screen: Rect) {
-    let width = 80.min(screen.width);
+/// Draws the prompt centered in `bounds`.
+pub(crate) fn draw_export(frame: &mut Frame, export: &Export, bounds: Rect) {
+    let width = 100.min(bounds.width);
     let rows = export.items.len().min(ROWS) as u16;
-    let height = (5 + rows).min(screen.height);
+    let height = (6 + rows).min(bounds.height);
     let [_, row, _] = Layout::vertical([
         Constraint::Fill(1),
         Constraint::Length(height),
         Constraint::Fill(1),
     ])
-    .areas(screen);
+    .areas(bounds);
     let [_, area, _] = Layout::horizontal([
         Constraint::Fill(1),
         Constraint::Length(width),
@@ -33,14 +35,15 @@ pub(crate) fn draw_export(frame: &mut Frame, export: &Export, screen: Rect) {
 
     frame.render_widget(Clear, area);
     let title = Line::styled(
-        " Export response | Tab complete | Enter save | Esc cancel ",
+        " Save response | Tab complete | Enter/Ctrl+S save | Esc cancel ",
         Style::new().fg(Color::DarkGray),
     );
     let outer = block_titled(title, true);
     let inner = outer.inner(area);
     frame.render_widget(outer, area);
 
-    let [input, info, note, list] = Layout::vertical([
+    let [input, target, info, note, list] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -55,6 +58,18 @@ pub(crate) fn draw_export(frame: &mut Frame, export: &Export, screen: Rect) {
     render_editor(frame, &export.input, input, true, syntax);
 
     let dim = Style::new().fg(Color::DarkGray);
+    let path = export.target().display().to_string();
+    let label = "saves to ";
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(label, dim),
+            Span::styled(
+                tail(&path, (target.width as usize).saturating_sub(label.len())),
+                Style::new().fg(Color::Green),
+            ),
+        ])),
+        target,
+    );
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled("type ", dim),

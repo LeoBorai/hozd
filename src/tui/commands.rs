@@ -25,6 +25,7 @@ pub enum Action {
     ToggleVars,
     NextPreviewFormat,
     CopyPreview,
+    ExportResponse,
     Quit,
 }
 
@@ -175,6 +176,12 @@ pub const COMMANDS: &[Command] = &[
         Some(Kind::Kafka),
     ),
     cmd("<ctrl+e>", "Open the log", Action::OpenLog, None),
+    cmd(
+        "<ctrl+s>",
+        "In the response box or reader: save the response to a file (@ finds files, ~ is home)",
+        Action::ExportResponse,
+        None,
+    ),
     cmd(
         "<ctrl+v>",
         "Switch the left bottom panel between Logs and Variables",

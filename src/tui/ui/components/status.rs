@@ -60,7 +60,7 @@ fn focus_hint(app: &App) -> Option<&'static str> {
             "Ctrl+D remove row | Ctrl+F freeze | Ctrl+N clear rows | Tab next box | ? keys"
         }
         Focus::Response => {
-            "Enter open in reader | Ctrl+E export | Ctrl+S send | Tab next box | ? keys"
+            "Enter open in reader | Ctrl+S save | Ctrl+Enter send | Tab next box | ? keys"
         }
         Focus::List if app.search_input().is_some() => {
             "type to filter | Up/Down move | Enter keep filter | Esc clear | ? keys"

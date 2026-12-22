@@ -191,7 +191,7 @@ pub(crate) fn draw_right(frame: &mut Frame, app: &App, outcome: Option<&Outcome>
     frame.render_widget(Paragraph::new(header_lines), headers_inner);
 
     let body_block = block(
-        &numbered(app, Focus::Response, "Body (Enter: open)"),
+        &numbered(app, Focus::Response, "Body (Enter: open | Ctrl+S: save)"),
         app.focus == Focus::Response,
     );
     let body_inner = body_block.inner(body_area);

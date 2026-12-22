@@ -58,9 +58,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if app.picker.is_some() {
         draw_picker(frame, app, frame.area());
     }
-    if let Some(export) = &app.export {
-        draw_export(frame, export, frame.area());
-    }
     if let Some(confirm) = &app.confirm {
         draw_confirm(frame, confirm, frame.area());
     }
@@ -69,5 +66,17 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if let Some(modal) = &app.modal {
         draw_modal(frame, modal, frame.area());
+    }
+    // the save prompt also opens over the reading panel
+    if let Some(export) = &app.export {
+        // over the panels it keeps clear of the response column, so the body stays in
+        // sight; over the reading panel it is centered on the screen
+        let bounds = if app.modal.is_some() {
+            frame.area()
+        } else {
+            let [left, center, _] = panel_areas(main);
+            left.union(center)
+        };
+        draw_export(frame, export, bounds);
     }
 }
