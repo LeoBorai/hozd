@@ -23,6 +23,8 @@ pub enum Action {
     OpenLog,
     ToggleVariablesPanel,
     ToggleVars,
+    NextPreviewFormat,
+    CopyPreview,
     Quit,
 }
 
@@ -183,6 +185,18 @@ pub const COMMANDS: &[Command] = &[
         "<ctrl+b>",
         "Toggle $variables in the current section (URL params, headers or body)",
         Action::ToggleVars,
+        None,
+    ),
+    cmd(
+        "<ctrl+f>",
+        "Request preview format: HTTP, cURL, HAR (HTTP Archive)",
+        Action::NextPreviewFormat,
+        None,
+    ),
+    cmd(
+        "<f2>",
+        "Copy the request preview in its format",
+        Action::CopyPreview,
         None,
     ),
     cmd("<ctrl+c>", "Quit", Action::Quit, None),
