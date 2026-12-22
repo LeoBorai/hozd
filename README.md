@@ -168,6 +168,8 @@ proto_include = ["~/work/protos"]
 | `Alt+C` / `Ctrl+X` | Body editor (text bodies): copy the whole body / clear it (`Alt+X` also clears; `Ctrl+X` cancels while a call runs) |
 | `Ctrl+V`          | Switch the lower left panel between Logs and Variables |
 | `Ctrl+B`          | Use `$variables` in the current section: REST URL params, headers or body; GraphQL, gRPC and WebSocket headers/metadata (also the `[x] $vars` box under the box) |
+| `Ctrl+F`          | Cycle the request preview format: HTTP, cURL, HAR (HTTP Archive) |
+| `F2`              | Copy the request preview, in the format shown, to the clipboard |
 | Drag (reading panel) | Select text; it is copied to the clipboard on release (`y` copies the selection, or everything if none) |
 | `Ctrl+E` / click the Logs box | Open the log in the reading panel (newest last) |
 | `Enter` (response focus) | Open the response body in the reading panel |

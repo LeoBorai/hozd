@@ -21,6 +21,7 @@ pub mod headers;
 pub mod json_editor;
 pub mod log;
 pub mod modal;
+pub mod request_export;
 pub mod syntax_highlight;
 pub mod ui;
 

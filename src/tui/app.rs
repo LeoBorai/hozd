@@ -34,6 +34,7 @@ use super::headers::{Col, HeaderEditor};
 use super::json_editor::{JsonCol, JsonEditor};
 use super::log::{Level, Log};
 use super::modal::Modal;
+use super::request_export::{self, PreviewFormat};
 use super::syntax_highlight::json::pretty;
 use super::ui;
 
@@ -544,6 +545,8 @@ pub struct App {
     pub confirm: Option<Confirm>,
     /// The prompt for the file the response is saved to.
     pub export: Option<Export>,
+    /// What the request preview under the request box shows.
+    pub preview_format: PreviewFormat,
     /// Id of the project whose context is open in the Projects list.
     pub project_ctx: Option<String>,
     /// The name being typed for a new project, while the Projects list asks for one.
@@ -730,6 +733,7 @@ impl App {
             project_ctx: None,
             confirm: None,
             export: None,
+            preview_format: PreviewFormat::default(),
             bound: None,
             bound_last: None,
             bound_dirty: false,
@@ -2478,6 +2482,11 @@ impl App {
             }
             (KeyCode::Char('e'), true) => Some(Action::OpenLog),
             (KeyCode::Char('v'), true) => Some(Action::ToggleVariablesPanel),
+            // the Variables panel keeps Ctrl+F to freeze a variable
+            (KeyCode::Char('f'), true) if self.focus != Focus::Captures => {
+                Some(Action::NextPreviewFormat)
+            }
+            (KeyCode::F(2), _) => Some(Action::CopyPreview),
             (KeyCode::Char('b'), true) => Some(Action::ToggleVars),
             (KeyCode::Char('o'), true) if self.kind == Kind::Grpc => {
                 Some(Action::ToggleSchemaSource)
@@ -2774,6 +2783,34 @@ impl App {
             Action::NextPanel => self.cycle_panel(1),
             Action::PrevPanel => self.cycle_panel(-1),
             Action::BackToList => self.set_focus(Focus::List),
+            Action::NextPreviewFormat => self.next_preview_format(),
+            Action::CopyPreview => self.copy_preview(),
+        }
+    }
+
+    /// `Ctrl+F`: shows the request preview in the next format (HTTP, cURL, HAR).
+    fn next_preview_format(&mut self) {
+        if self.kind == Kind::Kafka && !self.view().previewing {
+            self.notice = Some("Kafka records have no HTTP preview".into());
+            return;
+        }
+        self.preview_format = self.preview_format.next();
+        self.notice = Some(format!("request preview: {}", self.preview_format.label()));
+    }
+
+    /// `F2`: copies the request preview, in the format it is shown in, to the clipboard.
+    fn copy_preview(&mut self) {
+        let request = self.with_vars(&self.view().request);
+        match request_export::render(&request, self.preview_format, &jiff::Zoned::now()) {
+            Ok(text) => {
+                self.notice = Some(format!(
+                    "copied the request as {} ({} bytes)",
+                    self.preview_format.label(),
+                    text.len()
+                ));
+                self.clipboard = Some(text);
+            }
+            Err(e) => self.notice = Some(e),
         }
     }
 
