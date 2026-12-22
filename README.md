@@ -155,7 +155,7 @@ proto_include = ["~/work/protos"]
 | `?` / `F1`        | Open the keybindings menu: `Up`/`Down` pick a row, `Enter` runs it, `Esc` closes (`?` types a character in text fields, use `F1` there) |
 | `j` `k` / arrows  | Move selection (list)                    |
 | `Enter`           | Load the selected entry into the editor (list); send (URL field) |
-| `Ctrl+S` / `Ctrl+Enter` / `Cmd+Enter` | Send the request (`Ctrl+Enter` needs a kitty-protocol terminal) |
+| `Ctrl+S` / `Ctrl+Enter` / `Cmd+Enter` | Send the request (`Ctrl+S` saves the response instead while the response box is focused; `Ctrl+Enter` needs a kitty-protocol terminal) |
 | `Ctrl+1`..`Ctrl+9` | Jump to the panel with that number (shown in its title), also from text fields; needs a kitty-protocol terminal |
 | `1`..`9`          | Same, but only outside text fields |
 | `/`               | Projects list: filter requests by name (`Enter` keeps it, `Esc` clears it) |
@@ -172,6 +172,7 @@ proto_include = ["~/work/protos"]
 | `F2`              | Copy the request preview, in the format shown, to the clipboard |
 | Drag (reading panel) | Select text; it is copied to the clipboard on release (`y` copies the selection, or everything if none) |
 | `Ctrl+E` / click the Logs box | Open the log in the reading panel (newest last) |
+| `Ctrl+S` in the response box or reading panel | Save the response to a file (`Ctrl+Enter` still sends from there): a small prompt shows the full path it will be written to and lets you rename it; `Enter` or `Ctrl+S` saves. Named `YYYY-MM-DD_HH-MM-SS-NNNN - <last URL path segment>.<ext>` in the current directory, the extension from its `Content-Type`; `@` finds files, `~` is the home directory, a directory keeps the default name |
 | `Enter` (response focus) | Open the response body in the reading panel |
 | `PgUp` / `PgDn`   | Scroll the response body                 |
 | `y` (list focus)  | Copy the response body to the clipboard  |

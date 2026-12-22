@@ -404,26 +404,35 @@ async fn slash_filters_history_and_the_help_hints_it() {
 }
 
 #[tokio::test]
-async fn ctrl_e_in_the_response_saves_it_to_a_file() {
+async fn ctrl_s_in_the_response_saves_it_to_a_file() {
     let mut h = harness().await;
     h.app.update(Msg::Sent(Outcome::Response(ok_response())));
     h.app.focus = Focus::Response;
-    h.app.handle_key(ctrl('e'));
+    h.app.handle_key(ctrl('s'));
     let export = h.app.export.as_ref().expect("the export prompt opens");
     let name = export.input.lines().join("");
     assert!(name.ends_with(&format!(".{}", export.ext)), "{name}");
-    assert!(text(&render(&h.app, 120, 30)).contains("Export response"));
+    let screen = text(&render(&h.app, 120, 30));
+    assert!(screen.contains("Save response"));
+    // the prompt keeps clear of the response column: the body is still in sight
+    assert!(screen.contains("\"x\": 1"), "{screen}");
+    // the full path it is written to: the working directory and the default name
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(export.target(), cwd.join(&name));
+    assert!(screen.contains("saves to"), "{screen}");
 
     let dir = tempfile::tempdir().unwrap();
     let target = dir.path().join("out.txt");
     h.app.handle_key(ctrl('a'));
     type_text(&mut h.app, target.to_str().unwrap());
-    h.app.handle_key(key(KeyCode::Enter));
+    assert_eq!(h.app.export.as_ref().unwrap().target(), target);
+    // Ctrl+S saves, like Enter
+    h.app.handle_key(ctrl('s'));
     assert!(h.app.export.is_none(), "{:?}", h.app.notice);
     assert!(target.exists());
 
     // an existing file is only replaced by a second Enter
-    h.app.handle_key(ctrl('e'));
+    h.app.handle_key(ctrl('s'));
     h.app.handle_key(ctrl('a'));
     type_text(&mut h.app, target.to_str().unwrap());
     h.app.handle_key(key(KeyCode::Enter));
@@ -4383,4 +4392,39 @@ async fn typing_digits_and_question_marks_into_the_topic_edits_it() {
     type_text(&mut h.app, "events2");
     assert_eq!(h.app.topic_text(), "events2");
     assert_eq!(h.app.focus, Focus::Method);
+}
+
+#[tokio::test]
+async fn ctrl_s_in_the_reading_panel_saves_the_response() {
+    let mut h = harness().await;
+    h.app.update(Msg::Sent(Outcome::Response(ok_response())));
+    h.app.focus = Focus::Response;
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(h.app.modal.is_some(), "the reading panel opens");
+    h.app.handle_key(ctrl('s'));
+    assert!(h.app.export.is_some(), "the export prompt opens");
+    assert!(text(&render(&h.app, 120, 30)).contains("Save response"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("out.txt");
+    h.app.handle_key(ctrl('a'));
+    type_text(&mut h.app, target.to_str().unwrap());
+    h.app.handle_key(key(KeyCode::Enter));
+    assert!(target.exists(), "{:?}", h.app.notice);
+    assert!(h.app.export.is_none());
+    assert!(h.app.modal.is_some(), "the reading panel stays open");
+}
+
+#[tokio::test]
+async fn a_click_on_the_response_headers_focuses_the_response_for_ctrl_s() {
+    let mut h = harness().await;
+    h.app.update(Msg::Sent(Outcome::Response(ok_response())));
+    h.app.focus = Focus::Url;
+    let a = ui::areas(SCREEN);
+    // the Headers box sits between the status box and the body
+    click(&mut h.app, a.response.x + 2, a.response.bottom() + 1);
+    assert_eq!(h.app.focus, Focus::Response);
+    h.app.handle_key(ctrl('s'));
+    assert!(h.app.export.is_some(), "{:?}", h.app.notice);
+    assert!(h.app.modal.is_none(), "the log does not open");
 }

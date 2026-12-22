@@ -26,7 +26,14 @@ pub(crate) fn draw_modal(frame: &mut Frame, modal: &crate::tui::modal::Modal, sc
             Style::new().add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            "| / find | F raw/format | j/k PgUp/PgDn scroll | drag select+copy | y copy | Esc close ",
+            match modal.kind() {
+                crate::tui::modal::Kind::Log => {
+                    "| / find | F raw/format | j/k PgUp/PgDn scroll | drag select+copy | y copy | Esc close "
+                }
+                _ => {
+                    "| / find | F raw/format | j/k PgUp/PgDn scroll | drag select+copy | y copy | Ctrl+S save | Esc close "
+                }
+            },
             Style::new().fg(Color::DarkGray),
         ),
     ]);

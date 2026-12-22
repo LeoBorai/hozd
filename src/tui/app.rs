@@ -140,6 +140,12 @@ impl Export {
         self.input.lines().join("")
     }
 
+    /// The absolute path the file is written to, for what is typed now.
+    pub fn target(&self) -> std::path::PathBuf {
+        let path = export::resolve(&self.text(), &self.default_name);
+        std::path::absolute(&path).unwrap_or(path)
+    }
+
     /// Recomputes the suggestions for the text typed.
     fn refresh(&mut self) {
         let text = self.text();
@@ -2347,6 +2353,10 @@ impl App {
         }
         self.notice = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // the save prompt opens over the reading panel, so it takes the keys first
+        if self.export.is_some() {
+            return self.export_key(key);
+        }
         if self.modal.is_some() {
             return self.modal_key(key.code, ctrl);
         }
@@ -2359,9 +2369,6 @@ impl App {
 
         if self.confirm.is_some() {
             return self.confirm_key(key.code, ctrl);
-        }
-        if self.export.is_some() {
-            return self.export_key(key);
         }
         if self.naming.is_some() && self.focus == Focus::List {
             return self.naming_key(key);
@@ -2447,6 +2454,10 @@ impl App {
 
         let action = match (key.code, ctrl) {
             (KeyCode::Char('c'), true) => Some(Action::Quit),
+            // in the response box Ctrl+S saves the response to a file; Ctrl+Enter still sends
+            (KeyCode::Char('s'), true) if self.focus == Focus::Response => {
+                Some(Action::ExportResponse)
+            }
             (KeyCode::Char('s'), true) => Some(Action::Send),
             (KeyCode::Char('n'), true) => Some(Action::NewRequest),
             (KeyCode::Char('p'), true)
@@ -2476,10 +2487,6 @@ impl App {
                 return;
             }
             (KeyCode::Char('x'), true) => Some(Action::Cancel),
-            // in the response box Ctrl+E saves the response to a file
-            (KeyCode::Char('e'), true) if self.focus == Focus::Response => {
-                return self.open_export();
-            }
             (KeyCode::Char('e'), true) => Some(Action::OpenLog),
             (KeyCode::Char('v'), true) => Some(Action::ToggleVariablesPanel),
             // the Variables panel keeps Ctrl+F to freeze a variable
@@ -2785,6 +2792,7 @@ impl App {
             Action::BackToList => self.set_focus(Focus::List),
             Action::NextPreviewFormat => self.next_preview_format(),
             Action::CopyPreview => self.copy_preview(),
+            Action::ExportResponse => self.open_export(),
         }
     }
 
@@ -2894,6 +2902,9 @@ impl App {
                 self.accept_export_item(at);
             }
             KeyCode::Enter => self.save_export(),
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.save_export();
+            }
             _ => {
                 crate::tui::headers::edit(&mut export.input, key);
                 export.refresh();
@@ -2925,7 +2936,9 @@ impl App {
         }
         match std::fs::write(&path, &export.bytes) {
             Ok(()) => {
-                let message = format!("saved {} bytes to {}", export.bytes.len(), path.display());
+                // a relative name lands in the directory hozd was started from: say which
+                let shown = std::path::absolute(&path).unwrap_or(path);
+                let message = format!("saved {} bytes to {}", export.bytes.len(), shown.display());
                 self.export = None;
                 self.log.push(Level::Info, message.clone());
                 self.notice = Some(message);
@@ -3547,6 +3560,10 @@ impl App {
         }
         match (code, ctrl) {
             (KeyCode::Char('c'), true) => self.should_quit = true,
+            // the reading panel shows the response body: Ctrl+S saves it as in the box
+            (KeyCode::Char('s'), true) if modal.kind() != crate::tui::modal::Kind::Log => {
+                self.open_export();
+            }
             (KeyCode::Char('/'), _) => modal.start_search(),
             (KeyCode::Esc | KeyCode::Char('q'), _) => self.modal = None,
             (KeyCode::Char('f' | 'F'), _) => {
@@ -3981,6 +3998,10 @@ impl App {
             } else {
                 self.last_response_click = Some(now);
             }
+        } else if areas.response.union(areas.response_body).contains(at) {
+            // the status and Headers boxes above the body belong to the response panel too:
+            // a click there focuses it, so Ctrl+S saves the response
+            self.set_focus(Focus::Response);
         } else if areas.body.contains(at) {
             let current = self.view();
             let previewing = current.previewing;
