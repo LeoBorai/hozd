@@ -431,6 +431,7 @@ impl History {
                     value: r.request_body,
                     format: extra.format,
                     insecure: extra.insecure,
+                    human_readable: extra.human_readable,
                 });
                 let outcome = Outcome::Kafka(KafkaOutcome {
                     deliveries: extra.deliveries,
@@ -513,6 +514,8 @@ struct KafkaExtra {
     format: ValueFormat,
     #[serde(default)]
     insecure: bool,
+    #[serde(default)]
+    human_readable: bool,
     #[serde(default)]
     deliveries: Vec<crate::client::Delivery>,
 }
@@ -671,6 +674,7 @@ fn kafka_row<'a>(request: &'a KafkaRequest, outcome: &'a KafkaOutcome) -> Row<'a
         key: request.key.clone(),
         format: request.format.clone(),
         insecure: request.insecure,
+        human_readable: request.human_readable,
         deliveries: outcome.deliveries.clone(),
     };
     Row {

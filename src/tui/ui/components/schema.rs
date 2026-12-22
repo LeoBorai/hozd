@@ -247,6 +247,20 @@ pub(crate) fn draw_format(
             .right_aligned(),
         );
     }
+    if matches!(
+        format,
+        ValueFormat::AvroFile(_) | ValueFormat::AvroRegistry { .. }
+    ) {
+        let state = if request.kafka.human_readable {
+            "on"
+        } else {
+            "off"
+        };
+        block = block.title_bottom(Line::styled(
+            format!(" human-readable: {state} (Ctrl+Y) "),
+            Style::new().fg(Color::DarkGray),
+        ));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let (editor, shown, hint) = match format {

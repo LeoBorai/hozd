@@ -56,6 +56,10 @@ pub struct KafkaRequest {
     /// TLS without certificate verification.
     #[serde(default)]
     pub insecure: bool,
+    /// Avro only: whether the writer tells `Serialize` implementations the format is human
+    /// readable. `false`, the default, is what apache-avro recommends.
+    #[serde(default)]
+    pub human_readable: bool,
 }
 
 /// The bytes of a record, ready for the wire.

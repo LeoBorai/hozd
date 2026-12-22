@@ -2499,6 +2499,9 @@ impl App {
                 Some(Action::ToggleSchemaSource)
             }
             (KeyCode::Char('o'), true) if self.kind == Kind::Kafka => Some(Action::NextFormat),
+            (KeyCode::Char('y'), true) if self.kind == Kind::Kafka => {
+                Some(Action::ToggleHumanReadable)
+            }
             (KeyCode::Char('k'), true) if matches!(self.kind, Kind::Grpc | Kind::Kafka) => {
                 Some(Action::ToggleTls)
             }
@@ -2786,6 +2789,7 @@ impl App {
             Action::ToggleSchemaSource => self.toggle_schema_mode(),
             Action::ToggleTls => self.insecure = !self.insecure,
             Action::NextFormat => self.next_format(),
+            Action::ToggleHumanReadable => self.toggle_human_readable(),
             Action::RegisterSchema => self.register_schema(),
             Action::NextPanel => self.cycle_panel(1),
             Action::PrevPanel => self.cycle_panel(-1),
