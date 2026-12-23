@@ -66,15 +66,15 @@ async fn references_are_fetched_recursively() {
     serve(
         &server,
         "/subjects/cents/versions/1",
-        json!({"schema": record_of("Cents", "n", "int")}),
+        json!({"schema": record_of("Cents", "n", "string")}),
     )
     .await;
-    let value = json!({"total": {"amount": {"n": 1}}});
+    let value = json!({"total": {"amount": {"n": "1"}}});
     let record = Encoder::new()
         .encode(&request(&server.uri(), Some("orders"), value))
         .await
         .unwrap();
-    assert_eq!(record.value.unwrap(), [0, 0, 0, 0, 3, 2]);
+    assert_eq!(record.value.unwrap(), [0, 0, 0, 0, 3, 2, b'1']);
 }
 
 #[tokio::test]
@@ -82,13 +82,13 @@ async fn the_schema_is_cached_until_cleared() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"id": 1, "schema": "\"int\""})),
+            ResponseTemplate::new(200).set_body_json(json!({"id": 1, "schema": "\"boolean\""})),
         )
         .expect(2)
         .mount(&server)
         .await;
     let encoder = Encoder::new();
-    let request = request(&server.uri(), None, json!(1));
+    let request = request(&server.uri(), None, json!(true));
     encoder.encode(&request).await.unwrap();
     encoder.encode(&request).await.unwrap();
     encoder.registry().clear();

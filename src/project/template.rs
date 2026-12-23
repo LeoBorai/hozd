@@ -89,7 +89,8 @@ pub enum TemplateError {
 /// A Kafka template has `kind = "kafka"`, the bootstrap `brokers` and the `topic`; `key`,
 /// `partition`, `headers` and `body` (the value) are optional. Without an `[avro]` table the
 /// value is sent as written. `[avro]` takes exactly one of `schema` (an `.avsc` file, relative
-/// to the template file) and `registry` (a Schema Registry URL, with an optional `subject`).
+/// to the template file) and `registry` (a Schema Registry URL, with an optional `subject`);
+/// `human_readable = true` makes the Avro writer serialize human readable (default `false`).
 ///
 /// ```text
 /// name = "User created"
@@ -129,6 +130,8 @@ pub struct KafkaTemplate {
     pub body: Option<String>,
     pub format: ValueFormat,
     pub insecure: bool,
+    /// `human_readable` in `[avro]`.
+    pub human_readable: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +140,8 @@ struct RawAvro {
     schema: Option<PathBuf>,
     registry: Option<String>,
     subject: Option<String>,
+    #[serde(default)]
+    human_readable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,12 +290,14 @@ impl Template {
                 })
             }
             "kafka" => {
+                let human_readable = raw.avro.as_ref().is_some_and(|a| a.human_readable);
                 let format = match raw.avro {
                     None => ValueFormat::Text,
                     Some(RawAvro {
                         schema: Some(path),
                         registry: None,
                         subject: None,
+                        ..
                     }) => ValueFormat::AvroFile(match dir {
                         Some(dir) if path.is_relative() => dir.join(path),
                         _ => path,
@@ -299,6 +306,7 @@ impl Template {
                         schema: None,
                         registry: Some(url),
                         subject,
+                        ..
                     }) => ValueFormat::AvroRegistry { url, subject },
                     Some(RawAvro {
                         schema: Some(_),
@@ -340,6 +348,7 @@ impl Template {
                     body: raw.body,
                     format,
                     insecure: raw.insecure,
+                    human_readable,
                 })
             }
             other => {
@@ -389,6 +398,7 @@ impl Template {
                 value: t.body.clone(),
                 format: t.format.clone(),
                 insecure: t.insecure,
+                human_readable: t.human_readable,
             }),
             TemplateKind::Ws(t) => Request::Ws(WsRequest {
                 url: t.url.clone(),
@@ -639,6 +649,14 @@ method = "user.v1.UserService/GetUser"
                 subject: Some("x".into())
             }
         );
+    }
+
+    #[test]
+    fn kafka_template_human_readable_is_off_unless_set() {
+        assert!(!kafka("").unwrap().human_readable);
+        assert!(!kafka("[avro]\nschema = \"a\"\n").unwrap().human_readable);
+        let req = kafka("[avro]\nschema = \"a\"\nhuman_readable = true\n").unwrap();
+        assert!(req.human_readable);
     }
 
     #[test]

@@ -24,12 +24,13 @@ pub fn hex_preview(data: &[u8]) -> String {
     out
 }
 
-/// Encodes `text` in `format`. Avro formats take the schema, and the registry id when the
-/// value is to be framed.
+/// Encodes `text` in `format`. Avro formats take the schema, the registry id when the value
+/// is to be framed, and `human_readable` for the Avro writer.
 pub fn encode_value(
     format: &ValueFormat,
     text: &str,
     schema: Option<(&AvroSchema, Option<u32>)>,
+    human_readable: bool,
 ) -> Result<Vec<u8>, KafkaError> {
     let invalid = |e: String| KafkaError::Invalid(e);
     let json = || {
@@ -42,7 +43,7 @@ pub fn encode_value(
         ValueFormat::AvroFile(_) | ValueFormat::AvroRegistry { .. } => {
             let (schema, id) = schema.ok_or_else(|| invalid("no Avro schema is loaded".into()))?;
             let datum = schema
-                .encode(&json()?)
+                .encode(&json()?, human_readable)
                 .map_err(|e| invalid(e.to_string()))?;
             let Some(id) = id else {
                 return Ok(datum);
@@ -129,7 +130,12 @@ impl Encoder {
         if let Some(text) = &request.value {
             let schema = self.schema(&request.format, &request.topic).await?;
             let borrowed = schema.as_ref().map(|(s, id)| (s.as_ref(), *id));
-            record.value = Some(encode_value(&request.format, text, borrowed)?);
+            record.value = Some(encode_value(
+                &request.format,
+                text,
+                borrowed,
+                request.human_readable,
+            )?);
             record.schema_id = borrowed.and_then(|(_, id)| id);
         }
         Ok(record)
@@ -151,14 +157,14 @@ mod tests {
     fn text_is_sent_as_typed_and_json_compact() {
         let text = "{ \"a\" : 1 }\n";
         assert_eq!(
-            encode_value(&ValueFormat::Text, text, None).unwrap(),
+            encode_value(&ValueFormat::Text, text, None, false).unwrap(),
             text.as_bytes()
         );
         assert_eq!(
-            encode_value(&ValueFormat::Json, text, None).unwrap(),
+            encode_value(&ValueFormat::Json, text, None, false).unwrap(),
             b"{\"a\":1}"
         );
-        assert!(encode_value(&ValueFormat::Json, "{", None).is_err());
+        assert!(encode_value(&ValueFormat::Json, "{", None, false).is_err());
     }
 
     #[test]
@@ -168,8 +174,11 @@ mod tests {
             url: String::new(),
             subject: None,
         };
-        let framed = encode_value(&format, "\"hi\"", Some((&schema, Some(7)))).unwrap();
-        assert_eq!(framed, [0, 0, 0, 0, 7, 4, b'h', b'i']);
+        for human_readable in [false, true] {
+            let framed =
+                encode_value(&format, "\"hi\"", Some((&schema, Some(7))), human_readable).unwrap();
+            assert_eq!(framed, [0, 0, 0, 0, 7, 4, b'h', b'i']);
+        }
     }
 
     #[tokio::test]
@@ -179,17 +188,17 @@ mod tests {
         std::fs::write(&path, "\"string\"").unwrap();
         let encoder = Encoder::new();
         let mut request = KafkaRequest {
-            value: Some("1".into()),
+            value: Some("true".into()),
             format: ValueFormat::AvroFile(path.clone()),
             ..Default::default()
         };
         assert!(encoder.encode(&request).await.is_err());
 
-        std::fs::write(&path, "\"int\"").unwrap();
+        std::fs::write(&path, "\"boolean\"").unwrap();
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
             .unwrap();
-        assert_eq!(encoder.encode(&request).await.unwrap().value, Some(vec![2]));
+        assert_eq!(encoder.encode(&request).await.unwrap().value, Some(vec![1]));
 
         request.value = None;
         assert_eq!(encoder.encode(&request).await.unwrap().value, None);

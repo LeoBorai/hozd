@@ -4342,12 +4342,27 @@ async fn ctrl_o_cycles_the_value_format() {
 }
 
 #[tokio::test]
+async fn ctrl_y_toggles_human_readable_for_the_record() {
+    let (mut h, _) = kafka_harness(hozd::client::FakeKafka::new()).await;
+    assert!(!h.app.editor_kafka_request().human_readable);
+    h.app.handle_key(ctrl('y'));
+    assert!(h.app.editor_kafka_request().human_readable);
+    let mut request = kafka_request();
+    request.human_readable = false;
+    h.app.load_request(&Request::Kafka(request));
+    assert!(!h.app.editor_kafka_request().human_readable);
+    h.app.handle_key(ctrl('y'));
+    h.app.handle_key(ctrl('y'));
+    assert!(!h.app.editor_kafka_request().human_readable);
+}
+
+#[tokio::test]
 async fn loading_an_avsc_fills_an_empty_value_with_a_skeleton() {
     let (mut h, fake) = kafka_harness(hozd::client::FakeKafka::new().with_topic("users", 1)).await;
     let schema = h._tmp.path().join("user.avsc");
     std::fs::write(
         &schema,
-        r#"{"type":"record","name":"User","fields":[{"name":"id","type":"int"}]}"#,
+        r#"{"type":"record","name":"User","fields":[{"name":"id","type":"string"}]}"#,
     )
     .unwrap();
     let mut request = kafka_request();
@@ -4361,7 +4376,7 @@ async fn loading_an_avsc_fills_an_empty_value_with_a_skeleton() {
     .await;
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&h.app.body_text()).unwrap(),
-        serde_json::json!({"id": 0})
+        serde_json::json!({"id": ""})
     );
     h.app.handle_key(ctrl('s'));
     pump(&mut h, |app| !app.sending).await;

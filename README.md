@@ -327,8 +327,17 @@ encoded value.
 | Avro (registry) | `0x00`, the schema id (4 bytes), Avro binary: Confluent framing  |
 
 With Avro the value is still written as JSON. `Ctrl+L` loads the schema and fills an empty value
-with a skeleton. Unions accept plain JSON (`"a@b.c"`) and the tagged form (`{"string": "a@b.c"}`);
-timestamps accept RFC 3339 strings and decimals accept strings such as `"12.34"`.
+with a skeleton. The JSON goes through apache-avro's schema-aware writer
+(`GenericDatumWriter::write_ser`), which takes the value as serde serializes it. That rules out
+some JSON: integers that fit in `u64` (any non-negative number) do not encode as `int` or `long`,
+and enum symbols, the tagged union form (`{"string": "a@b.c"}`), bytes, dates, timestamps,
+decimals and missing fields with defaults are refused. Strings, booleans, doubles, `null`,
+plain-valued unions, arrays, maps and records of those do encode.
+
+`Ctrl+Y` toggles human-readable serialization for the record: the writer's `human_readable`
+setting, which tells `Serialize` implementations whether to pick a human-readable form. It is off
+by default, as apache-avro recommends, and the Format box shows its state. JSON values never ask
+for it, so the bytes are the same either way.
 
 In registry mode the subject is `<topic>-value`; `Ctrl+P` in the Format box picks another. For
 basic auth, put the credentials in the URL: `https://ana:$password@registry.dev`, where
@@ -337,7 +346,7 @@ basic auth, put the credentials in the URL: `https://ana:$password@registry.dev`
 
 A Kafka template has `kind = "kafka"`. Without `[avro]` the value is sent as text; `[avro]`
 takes either `schema` (a path relative to the template) or `registry` (with an optional
-`subject`):
+`subject`), and `human_readable = true` to turn on human-readable serialization:
 
 ```toml
 name = "User created"

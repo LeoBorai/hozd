@@ -19,6 +19,7 @@ pub enum Action {
     ToggleSchemaSource,
     ToggleTls,
     NextFormat,
+    ToggleHumanReadable,
     RegisterSchema,
     OpenLog,
     ToggleVariablesPanel,
@@ -161,6 +162,12 @@ pub const COMMANDS: &[Command] = &[
         "<ctrl+o>",
         "Next value format: text, JSON, Avro (file), Avro (registry)",
         Action::NextFormat,
+        Some(Kind::Kafka),
+    ),
+    cmd(
+        "<ctrl+y>",
+        "Toggle Avro human-readable serialization for this record",
+        Action::ToggleHumanReadable,
         Some(Kind::Kafka),
     ),
     cmd(

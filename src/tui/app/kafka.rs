@@ -45,6 +45,7 @@ pub struct KafkaView {
     pub partition: Option<i32>,
     pub key: String,
     pub format: ValueFormat,
+    pub human_readable: bool,
 }
 
 impl KafkaView {
@@ -54,6 +55,7 @@ impl KafkaView {
             partition: request.partition,
             key: request.key.clone().unwrap_or_default(),
             format: request.format.clone(),
+            human_readable: request.human_readable,
         }
     }
 }
@@ -82,6 +84,8 @@ pub struct KafkaEditor {
     pub registry: TextArea<'static>,
     /// `None` is `<topic>-value`.
     pub subject: Option<String>,
+    /// Whether the Avro writer serializes the value human readable.
+    pub human_readable: bool,
     /// The last discovery, with the `(brokers, insecure)` it was for.
     cluster: Option<((String, bool), ClusterInfo)>,
     /// The subjects last listed, with the registry URL they came from.
@@ -103,6 +107,7 @@ impl KafkaEditor {
             avro_path: single_line(""),
             registry: single_line(config.registry.as_deref().unwrap_or_default()),
             subject: None,
+            human_readable: false,
             cluster: None,
             subjects: None,
             picking_subject: false,
@@ -182,6 +187,7 @@ impl App {
             value: (!value.is_empty()).then_some(value),
             format: self.value_format(),
             insecure: self.insecure,
+            human_readable: self.kafka.human_readable,
         }
     }
 
@@ -205,6 +211,7 @@ impl App {
         kafka.key = lines(request.key.as_deref());
         kafka.partition = request.partition;
         kafka.subject = None;
+        kafka.human_readable = request.human_readable;
         kafka.mode = match &request.format {
             ValueFormat::Text => FormatMode::Text,
             ValueFormat::Json => FormatMode::Json,
@@ -540,6 +547,17 @@ impl App {
         ) {
             self.set_focus(Focus::Schema);
         }
+    }
+
+    /// `Ctrl+Y`: whether the Avro writer serializes the value human readable.
+    pub(super) fn toggle_human_readable(&mut self) {
+        self.kafka.human_readable = !self.kafka.human_readable;
+        let state = if self.kafka.human_readable {
+            "on"
+        } else {
+            "off"
+        };
+        self.notice = Some(format!("Avro human-readable serialization: {state}"));
     }
 
     /// The discovered partitions of the typed topic, if discovery matches the editor.
