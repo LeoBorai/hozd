@@ -21,8 +21,15 @@ pub mod vars;
 
 /// Starts hozd: resolves the home directory, opens history and runs the TUI.
 pub async fn run() -> anyhow::Result<()> {
-    let home = Home::resolve()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        args.first().map(String::as_str),
+        Some("version" | "--version")
+    ) {
+        println!("hozd {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let home = Home::resolve()?;
     if let Some("import") = args.first().map(String::as_str) {
         let import = ImportArgs::parse(&args[1..])?;
         return import_project(&home, &import).await;
