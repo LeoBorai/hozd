@@ -165,7 +165,10 @@ mod tests {
     #[test]
     fn missing_asset() {
         assert!(matches!(
-            parse_release(&body(Some(&format!("sha256:{HASH}")), "other.tar.gz"), TRIPLE),
+            parse_release(
+                &body(Some(&format!("sha256:{HASH}")), "other.tar.gz"),
+                TRIPLE
+            ),
             Err(UpdateError::NoAsset(_))
         ));
     }

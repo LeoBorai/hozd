@@ -77,12 +77,7 @@ pub async fn run() -> Result<(), UpdateError> {
     if !stdin.is_terminal() {
         return Err(UpdateError::NotInteractive);
     }
-    if !confirm(
-        current,
-        &release,
-        &mut std::io::stderr(),
-        &mut stdin.lock(),
-    )? {
+    if !confirm(current, &release, &mut std::io::stderr(), &mut stdin.lock())? {
         eprintln!("Update cancelled");
         return Ok(());
     }

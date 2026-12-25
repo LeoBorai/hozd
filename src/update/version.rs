@@ -61,8 +61,14 @@ mod tests {
 
     #[test]
     fn maps_supported_platforms() {
-        assert_eq!(triple_for("linux", "x86_64").unwrap(), "x86_64-unknown-linux-gnu");
-        assert_eq!(triple_for("macos", "aarch64").unwrap(), "aarch64-apple-darwin");
+        assert_eq!(
+            triple_for("linux", "x86_64").unwrap(),
+            "x86_64-unknown-linux-gnu"
+        );
+        assert_eq!(
+            triple_for("macos", "aarch64").unwrap(),
+            "aarch64-apple-darwin"
+        );
         assert!(triple_for("windows", "x86_64").is_err());
         assert!(triple_for("linux", "riscv64").is_err());
     }
