@@ -38,8 +38,8 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 serde_path_to_error = "0.1.20"
 sha2 = "0.11"
 thiserror = "2.0.21"
-toasty = { version = "0.11.0", default-features = false, features = ["sqlite", "migration"] }
-toasty-driver-sqlite = "0.11.0"
+toasty = { version = "0.12.0", default-features = false, features = ["sqlite", "migration"] }
+toasty-driver-sqlite = "0.12.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 tokio-stream = "0.1.19"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
@@ -52,7 +52,7 @@ x509-parser = "0.18"
 serde-saphyr = "3.1.0"
 rdkafka = { version = "=0.40.0", default-features = false, features = ["tokio", "libz", "ssl-vendored"] }
 apache-avro = "0.23"
-jiff = "0.2"
+jiff = "1"
 semver = "1.0.28"
 flate2 = "1.1.11"
 tempfile = "3.27.0"

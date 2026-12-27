@@ -2813,7 +2813,7 @@ impl App {
     /// `F2`: copies the request preview, in the format it is shown in, to the clipboard.
     fn copy_preview(&mut self) {
         let request = self.with_vars(&self.view().request);
-        match request_export::render(&request, self.preview_format, &jiff::Zoned::now()) {
+        match request_export::render(&request, self.preview_format, &jiff::ZonedDateTime::now()) {
             Ok(text) => {
                 self.notice = Some(format!(
                     "copied the request as {} ({} bytes)",
@@ -2864,7 +2864,7 @@ impl App {
             return;
         }
         let ext = export::extension(content_type.as_deref(), &text);
-        let default_name = export::default_name(&jiff::Zoned::now(), &url, ext);
+        let default_name = export::default_name(&jiff::ZonedDateTime::now(), &url, ext);
         self.export = Some(Export {
             input: single_line(&default_name),
             bytes,

@@ -530,7 +530,7 @@ pub(crate) fn draw_http_preview(
             Ok(text) => text.lines().map(|l| Line::raw(l.to_owned())).collect(),
             Err(e) => vec![Line::styled(e, dim)],
         },
-        PreviewFormat::Har => match request_export::har(&wire, &jiff::Zoned::now()) {
+        PreviewFormat::Har => match request_export::har(&wire, &jiff::ZonedDateTime::now()) {
             Ok(text) => text.lines().map(highlight_line).collect(),
             Err(e) => vec![Line::styled(e, dim)],
         },

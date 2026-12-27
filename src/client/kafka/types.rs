@@ -92,7 +92,7 @@ impl Delivery {
     pub fn summary(&self) -> String {
         let time = jiff::Timestamp::from_millisecond(self.timestamp_ms)
             .map(|t| {
-                t.to_zoned(jiff::tz::TimeZone::system())
+                t.to_zoned_datetime(jiff::tz::TimeZone::system())
                     .strftime("%H:%M:%S%.3f")
                     .to_string()
             })

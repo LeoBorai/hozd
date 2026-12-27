@@ -1,7 +1,7 @@
 //! The request preview under the request box in the formats it can be shown and copied
 //! in: the raw HTTP request, a cURL command and a HAR (HTTP Archive) document.
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use serde_json::{Value, json};
 
 use crate::client::{BodyKind, Kind};
@@ -180,7 +180,7 @@ pub fn wire(request: &RequestView) -> Option<Wire> {
 
 /// The preview of `request` in `format` as plain text, as it is copied; `Err` says why
 /// there is none.
-pub fn render(request: &RequestView, format: PreviewFormat, now: &Zoned) -> Result<String, String> {
+pub fn render(request: &RequestView, format: PreviewFormat, now: &ZonedDateTime) -> Result<String, String> {
     let wire = wire(request).ok_or("Kafka records are not sent over HTTP")?;
     match format {
         PreviewFormat::Http => Ok(http(&wire)),
@@ -248,7 +248,7 @@ pub fn curl(wire: &Wire) -> Result<String, String> {
 
 /// A HAR 1.2 document whose only entry is the request; the response is left empty, as
 /// it has not been received.
-pub fn har(wire: &Wire, now: &Zoned) -> Result<String, String> {
+pub fn har(wire: &Wire, now: &ZonedDateTime) -> Result<String, String> {
     if wire.kind == Kind::Grpc {
         return Err("gRPC bodies are protobuf: HAR cannot hold this request".into());
     }
@@ -404,7 +404,7 @@ mod tests {
         }
     }
 
-    fn now() -> Zoned {
+    fn now() -> ZonedDateTime {
         "2026-03-04T05:06:07Z[UTC]".parse().unwrap()
     }
 

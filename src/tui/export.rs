@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 use crate::client::expand_home;
 
@@ -82,7 +82,7 @@ fn last_segment(url: &str) -> String {
 }
 
 /// `YYYY-MM-DD_HH-MM-SS-NNNN - <LAST>.<EXT>`, `NNNN` being the tenths of a millisecond.
-pub fn default_name(now: &Zoned, url: &str, ext: &str) -> String {
+pub fn default_name(now: &ZonedDateTime, url: &str, ext: &str) -> String {
     format!(
         "{}-{:04} - {}.{ext}",
         now.strftime("%Y-%m-%d_%H-%M-%S"),
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn the_name_has_the_date_and_the_last_path_segment() {
-        let now: Zoned = "2026-03-04T05:06:07.1234[UTC]".parse().unwrap();
+        let now: ZonedDateTime = "2026-03-04T05:06:07.1234[UTC]".parse().unwrap();
         assert_eq!(
             default_name(&now, "http://api.dev/users/42?x=1", "json"),
             "2026-03-04_05-06-07-1234 - 42.json"
