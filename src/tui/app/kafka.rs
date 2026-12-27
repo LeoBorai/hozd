@@ -68,8 +68,13 @@ pub enum KafkaMsg {
     Discovered((String, bool), Result<ClusterInfo, String>),
     /// The skeleton of the value for the schema of `(format, topic)`.
     Schema((ValueFormat, String), Result<String, String>),
-    /// Subjects of the registry at the URL.
-    Subjects(String, Result<Vec<String>, String>),
+    /// Subjects of the registry at the URL. `probe` is set when the registry was only checked
+    /// for the topic's schema, because the format is not Avro (registry) yet.
+    Subjects {
+        url: String,
+        probe: bool,
+        result: Result<Vec<String>, String>,
+    },
     /// The id and subject a schema was registered as.
     Registered(Result<(u32, String), String>),
 }
@@ -388,14 +393,29 @@ impl App {
                     self.status = Some(message);
                 }
             },
-            KafkaMsg::Subjects(url, result) => match result {
+            KafkaMsg::Subjects { url, probe, result } => match result {
                 Ok(subjects) => {
                     let topic = self.topic_text();
                     let wanted = format!("{topic}-value");
-                    if !topic.is_empty()
-                        && self.kafka.subject.is_none()
-                        && !subjects.contains(&wanted)
-                    {
+                    let has_wanted = subjects.contains(&wanted);
+                    if probe {
+                        let n = subjects.len();
+                        self.log.push(
+                            Level::Info,
+                            format!("registry has {n} subject{}", if n == 1 { "" } else { "s" }),
+                        );
+                        // the registry knows the topic's schema: use it, as reflection would
+                        if has_wanted
+                            && !topic.is_empty()
+                            && matches!(self.kafka.mode, FormatMode::Text | FormatMode::Json)
+                        {
+                            self.kafka.mode = FormatMode::AvroRegistry;
+                            self.kafka.subject = None;
+                            self.notice =
+                                Some(format!("found schema \"{wanted}\" in the registry"));
+                            self.load_kafka_schema();
+                        }
+                    } else if !topic.is_empty() && self.kafka.subject.is_none() && !has_wanted {
                         let message = format!(
                             "the registry has no subject \"{wanted}\"; pick one with Ctrl+P in the Format box"
                         );
@@ -406,7 +426,10 @@ impl App {
                 }
                 Err(message) => {
                     self.log.push(Level::Error, message.clone());
-                    self.status = Some(message);
+                    // a registry nobody asked about is not worth an error on screen
+                    if !probe {
+                        self.status = Some(message);
+                    }
                 }
             },
             KafkaMsg::Registered(result) => {
@@ -455,20 +478,36 @@ impl App {
         });
 
         let format = self.resolved_format(&self.value_format());
-        let topic = self.topic_text();
-        let encoder = self.kafka.encoder.clone();
-        if let ValueFormat::AvroRegistry { url, .. } = &format {
+        let registry = match &format {
+            ValueFormat::AvroRegistry { url, .. } => Some((url.clone(), false)),
+            // another format: check a configured registry for the topic's schema anyway
+            _ => {
+                let url = self.kafka.registry.lines().join("");
+                let url = self.vars.substitute(url.trim(), false);
+                (!url.is_empty()).then_some((url, true))
+            }
+        };
+        if let Some((url, probe)) = registry {
+            let encoder = self.kafka.encoder.clone();
             encoder.registry().clear();
-            let (url, encoder, tx) = (url.clone(), encoder.clone(), self.tx.clone());
+            let tx = self.tx.clone();
             tokio::spawn(async move {
                 let result = encoder
                     .registry()
                     .subjects(&url)
                     .await
                     .map_err(|e| e.to_string());
-                let _ = tx.send(Msg::Kafka(KafkaMsg::Subjects(url, result)));
+                let _ = tx.send(Msg::Kafka(KafkaMsg::Subjects { url, probe, result }));
             });
         }
+        self.load_kafka_schema();
+    }
+
+    /// Loads the schema the format names, to fill the value box with its skeleton.
+    fn load_kafka_schema(&mut self) {
+        let format = self.resolved_format(&self.value_format());
+        let topic = self.topic_text();
+        let encoder = self.kafka.encoder.clone();
         let loadable = match &format {
             ValueFormat::AvroFile(path) => !path.as_os_str().is_empty(),
             ValueFormat::AvroRegistry { subject, .. } => subject.is_some() || !topic.is_empty(),

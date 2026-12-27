@@ -4384,6 +4384,55 @@ async fn loading_an_avsc_fills_an_empty_value_with_a_skeleton() {
 }
 
 #[tokio::test]
+async fn discovery_finds_the_topics_schema_in_the_registry() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/subjects"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(["users-value"]))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/subjects/users-value/versions/latest"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 7,
+            "schema": r#"{"type":"record","name":"User","fields":[{"name":"id","type":"string"}]}"#,
+        })))
+        .mount(&server)
+        .await;
+
+    let mut h = harness().await;
+    let config = hozd::config::KafkaConfig {
+        registry: Some(server.uri()),
+        ..Default::default()
+    };
+    h.app = h.app.with_kafka(
+        Arc::new(hozd::client::FakeKafka::new().with_topic("users", 1)),
+        config,
+    );
+    for _ in 0..4 {
+        h.app.handle_key(ctrl('g'));
+    }
+    let mut request = kafka_request();
+    request.value = None;
+    h.app.load_request(&Request::Kafka(request));
+    assert_eq!(h.app.editor_kafka_request().format.label(), "Text");
+
+    h.app.handle_key(ctrl('l'));
+    pump(&mut h, |app| !app.body_text().is_empty()).await;
+    assert_eq!(
+        h.app.editor_kafka_request().format.label(),
+        "Avro (registry)"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&h.app.body_text()).unwrap(),
+        serde_json::json!({"id": ""})
+    );
+}
+
+#[tokio::test]
 async fn variables_are_replaced_in_key_value_and_headers() {
     let (mut h, fake) = kafka_harness(hozd::client::FakeKafka::new()).await;
     h.app.vars.set("who", "ana".to_owned());
