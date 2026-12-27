@@ -4,12 +4,7 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # toasty-driver-sqlite 0.11 uses rusqlite 0.40, which caps libsqlite3-sys at 0.38; the fix
-    # needs >=0.39. hozd only opens its own history database, never a file written by an
-    # untrusted party. Drop once rusqlite allows 0.39.
-    { id = "RUSTSEC-2026-0459", reason = "no compatible fix in rusqlite 0.40; only the app's own DB is opened" },
-]
+ignore = []
 
 [licenses]
 version = 2
@@ -35,17 +30,20 @@ wildcards = "deny"
 skip = [
     { crate = "base64@0.22.1", reason = "prost-reflect and wiremock still use 0.22; reqwest uses 0.23" },
     { crate = "heck@0.4.1", reason = "ouroboros (apache-avro) still uses 0.4; strum and toasty use 0.5" },
-    { crate = "hashbrown@0.16.1", reason = "rsqlite-vfs (rusqlite, wasm only) still uses 0.16; the rest use 0.17" },
     { crate = "getrandom@0.2.17", reason = "ring still uses 0.2; jobserver and tempfile use 0.4" },
     { crate = "synstructure@0.13.2", reason = "asn1-rs-derive (x509-parser) still uses 0.13; yoke-derive uses 0.14" },
     { crate = "unicode-width@0.1.14", reason = "miette still uses 0.1; ratatui uses 0.2" },
-    { crate = "windows-sys@0.52.0", reason = "ring still uses 0.52; the rest use 0.61" },
+    { crate = "windows-sys@0.59.0", reason = "rustix 0.38 (ratatui-image) still uses 0.59; the rest use 0.61 or 0.101" },
+    { crate = "windows-sys@0.61.2", reason = "errno, mio, socket2 and tempfile still use 0.61; dirs-sys and rustix 1.x use 0.101" },
+    { crate = "windows-link@0.2.1", reason = "jiff, parking_lot_core and windows-sys 0.61 still use 0.2; tokio uses 0.101" },
+    { crate = "windows-link@0.100.0", reason = "jni (rustls-platform-verifier) still uses 0.100; tokio uses 0.101" },
+    { crate = "itertools@0.14.0", reason = "ratatui still uses 0.14; prost-derive uses 0.15" },
     { crate = "syn@2.0.119", reason = "toasty-macros and other proc-macros still use syn 2; others use 3" },
-    { crate = "rustix@0.38.44", reason = "ratatui-image 11 still uses 0.38; crossterm and tempfile use 1.x" },
+    { crate = "rustix@0.38.44", reason = "ratatui-image 12 still uses 0.38; crossterm and tempfile use 1.x" },
     { crate = "linux-raw-sys@0.4.15", reason = "rustix 0.38 (ratatui-image) still uses 0.4; rustix 1.x uses 0.12" },
-    { crate = "rand@0.8.8", reason = "ratatui-image 11 still uses 0.8; tungstenite and quantette use 0.10" },
+    { crate = "rand@0.8.8", reason = "ratatui-image 12 still uses 0.8; tungstenite and quantette use 0.10" },
     { crate = "rand_core@0.6.4", reason = "rand 0.8 (ratatui-image) still uses 0.6; rand 0.10 uses 0.10" },
-    { crate = "thiserror@1.0.69", reason = "ratatui-image 11 still uses 1.x; the rest use 2.x" },
+    { crate = "thiserror@1.0.69", reason = "ratatui-image 12 still uses 1.x; the rest use 2.x" },
     { crate = "thiserror-impl@1.0.69", reason = "thiserror 1.x (ratatui-image) still uses 1.x; thiserror 2.x uses 2.x" },
     { crate = "miniz_oxide@0.8.9", reason = "png still uses 0.8 directly; flate2 uses 0.9" },
     { crate = "ordered-float@2.10.1", reason = "serde-value (prost-reflect) still uses 2.x; quantette (ratatui-image) uses 5.x" },
