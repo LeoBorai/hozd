@@ -339,6 +339,8 @@ setting, which tells `Serialize` implementations whether to pick a human-readabl
 by default, as apache-avro recommends, and the Format box shows its state. JSON values never ask
 for it, so the bytes are the same either way.
 
+With a registry URL set (box or `registry` under `[kafka]`), `Ctrl+L` also looks for `<topic>-value`: if found, the format switches to Avro (registry) and the value box gets the schema skeleton, like gRPC reflection.
+
 In registry mode the subject is `<topic>-value`; `Ctrl+P` in the Format box picks another. For
 basic auth, put the credentials in the URL: `https://ana:$password@registry.dev`, where
 `$password` can be a variable so that history does not store it. "Register this schema" in the
